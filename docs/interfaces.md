@@ -3,7 +3,7 @@
 ## 文件和信任边界
 
 - rules/<类别>/<ID>.toml 为迁移后的规则源。presets/*.toml 组合规则，业务仓库的专用预设按[本地加载契约](local-policy.md)解析，公共发布不内嵌。配置仅引用内置检查器 ID，不能定义 shell 命令。插件、工具和批准摘要来自受保护版本，不从 PR 加载可执行插件。
-- 项目根目录使用 .yofut.toml 与 .yofut.lock。锁文件用 JSON，含 schema、CLI 版本、规则目录 SHA-256、预设与配置摘要、工具版本及各平台允许的摘要。摘要计算基于排序后的相对路径和内容，文本统一 LF，无时间戳、绝对路径或本机缓存名。排除锁文件自身。锁用于复现，可信来源由发布渠道另行验证。
+- 项目根目录使用 .yofut.toml 与 .yofut.lock。锁文件用 JSON，含 schema、CLI 版本、规则目录 SHA-256、预设与配置摘要、工具版本及各平台允许的摘要；显式启用本地规则时另含 `localSources`（各本地根规则/预设/夹具摘要）与 `adaptersDigest`，未启用时保持旧格式兼容。摘要计算基于排序后的相对路径和内容，文本统一 LF，无时间戳、绝对路径或本机缓存名。排除锁文件自身。锁用于复现，可信来源由发布渠道另行验证。
 - 路径相对项目根，输出统一为 /。拒绝绝对 include、.. 越界和指向外部的链接。跨仓只允许操作者显式提供的第二根目录，配置不得自行扩大访问范围。机密文件不进入报告，检查器不打印环境变量和原始凭据。
 
 ### 规则样例
@@ -54,7 +54,7 @@ exclude = ["vendor/**"]
 "YF-GO-009" = "warn"
 ~~~
 
-** 匹配零到多级目录，根目录 main.go 必须命中。规则覆盖表只调级别，不替换检查器。冻结模式下配置变动先报漂移，显式重新生成锁后再运行。例外和基线的语义按 policy.md，文件名为 .yofut.exceptions.toml 与 .yofut.baseline.json。
+** 匹配零到多级目录，根目录 main.go 必须命中。规则覆盖表只调级别，不替换检查器。冻结模式下配置变动先报漂移，显式重新生成锁后再运行。例外和基线的语义按 policy.md，文件名为 .yofut.exceptions.toml 与 .yofut.baseline.json；`baseline create/prune` 已实现，普通 check 只读应用基线并按指纹出现次数匹配，禁止基线化 forbid/tool 故障。`[policy] directories` 本地加载器按 local-policy.md 已实现。
 
 ## CLI
 
@@ -72,6 +72,7 @@ exclude = ["vendor/**"]
 | yofut check --release --frozen | 强制完整发布证据，拒绝 starter、缺失强制项及仅快速报告 |
 | yofut docs generate / yofut docs check | 分别生成参考页、只读核验生成结果 |
 | yofut baseline create / yofut baseline prune | 显式生成待审记录、仅移除消失项，普通运行不得写回 |
+| yofut contract verify --manifest <相对路径> | 只读校验通用契约与黄金向量摘要，拒绝版本不符/缺证据/篡改，不自动更新预期 |
 | yofut lock --update | 显式生成锁差异，不更新业务工具链或安装包 |
 
 全局参数 --root 指定工作根，默认当前目录。--format 支持 text 和 json。--ci 不改变 warn 级别。退出码 0 表示所请求检查成功，可含警告；1 表示规则违反；2 表示调用、配置、锁、覆盖、工具或内部故障。优先级 2 高于 1 高于 0。示例与 CI 应调用编译后的程序验证退出码，go run 可能改变退出码。
