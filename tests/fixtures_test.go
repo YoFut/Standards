@@ -94,7 +94,7 @@ func prepareFixtureProject(t *testing.T, ruleID, kind string, projectRoot string
 		copyTreeStripIgnore(t, src, filepath.Join(projectRoot, "service"))
 	default:
 		writeFile(t, projectRoot, "go.mod", "module example.com/demo\n\ngo 1.22\n")
-		copyTree(t, src, projectRoot)
+		copyTreeStripIgnore(t, src, projectRoot)
 	}
 	incJSON, _ := json.Marshal(include)
 	writeFile(t, projectRoot, ".yofut.toml", "schema = 1\nextends = [\""+preset+"\"]\n\n[project]\nname = \"fixture\"\ninclude = "+string(incJSON)+"\nexclude = []\n")

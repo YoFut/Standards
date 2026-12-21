@@ -1,4 +1,6 @@
+//go:build ignore
+
 package service
 
-//nolint
+// nolint
 func Run() {}

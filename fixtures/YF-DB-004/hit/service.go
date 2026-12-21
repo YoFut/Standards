@@ -3,8 +3,8 @@
 package service
 
 import (
-	"net/http"
 	"gorm.io/gorm"
+	"net/http"
 )
 
 func Save(db *gorm.DB, url string, row any) error {

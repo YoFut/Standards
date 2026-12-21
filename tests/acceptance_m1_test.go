@@ -676,7 +676,7 @@ func TestImplementedRuleFixtures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.rule+"/hit", func(t *testing.T) {
 			dir := newGoModule(t)
-			copyTree(t, filepath.Join(root, "fixtures", tc.rule, "hit"), dir)
+			copyTreeStripIgnore(t, filepath.Join(root, "fixtures", tc.rule, "hit"), dir)
 			initStarter(t, dir)
 			res := runYofut(t, dir, nil, "check", "--ci", "--frozen", "--format", "json", "--root", dir)
 			rep := decodeReport(t, res.Stdout)
@@ -692,7 +692,7 @@ func TestImplementedRuleFixtures(t *testing.T) {
 		})
 		t.Run(tc.rule+"/pass", func(t *testing.T) {
 			dir := newGoModule(t)
-			copyTree(t, filepath.Join(root, "fixtures", tc.rule, "pass"), dir)
+			copyTreeStripIgnore(t, filepath.Join(root, "fixtures", tc.rule, "pass"), dir)
 			initStarter(t, dir)
 			res := runYofut(t, dir, nil, "check", "--ci", "--frozen", "--format", "json", "--root", dir)
 			if res.Exit != 0 {
