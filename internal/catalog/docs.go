@@ -21,11 +21,25 @@ type FixtureFile struct {
 //
 // 返回：排序后的文件列表；路径非法或读取失败时返回错误。
 func (c *Catalog) FixtureFiles(dir string) ([]FixtureFile, error) {
+	return fixtureFiles(c.FS, dir)
+}
+
+// RuleFixtureFiles 按规则所属来源读取夹具文件，本地规则不会读取公共根下的同名路径。
+func (c *Catalog) RuleFixtureFiles(r *Rule, dir string) ([]FixtureFile, error) {
+	fsys := r.sourceFS
+	if fsys == nil {
+		fsys = c.FS
+	}
+	return fixtureFiles(fsys, dir)
+}
+
+// fixtureFiles 从指定受限文件系统读取夹具目录并统一换行为 LF。
+func fixtureFiles(fsys fs.FS, dir string) ([]FixtureFile, error) {
 	if err := ValidateRelativePath(dir); err != nil {
 		return nil, err
 	}
 	var paths []string
-	err := fs.WalkDir(c.FS, dir, func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -41,7 +55,7 @@ func (c *Catalog) FixtureFiles(dir string) ([]FixtureFile, error) {
 	sort.Strings(paths)
 	out := make([]FixtureFile, 0, len(paths))
 	for _, p := range paths {
-		data, err := fs.ReadFile(c.FS, p)
+		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return nil, fmt.Errorf("读取夹具文件 %q 失败: %w", p, err)
 		}
@@ -67,10 +81,24 @@ func (c *Catalog) RenderDocs() string {
 	b.WriteString("> `yofut docs check` 用于校验生成结果是否与规则目录一致。\n\n")
 	fmt.Fprintf(&b, "规则版本：`%s`\n\n", RulesVersion)
 
+	ruleIDs := make([]string, 0, len(c.RuleOrder))
+	for _, id := range c.RuleOrder {
+		if r := c.Rules[id]; r != nil && r.IsPublic() {
+			ruleIDs = append(ruleIDs, id)
+		}
+	}
+	presetCount := 0
+	for name, pr := range c.Presets {
+		_ = name
+		if pr.SourceKind == "" || pr.SourceKind == "builtin" {
+			presetCount++
+		}
+	}
+
 	statusCounts := map[string]int{"implemented": 0, "partial": 0, "planned": 0}
 	langTotal := map[string]int{}
 	langImpl := map[string]int{}
-	for _, id := range c.RuleOrder {
+	for _, id := range ruleIDs {
 		r := c.Rules[id]
 		statusCounts[r.Status]++
 		for _, lang := range r.Languages {
@@ -82,11 +110,11 @@ func (c *Catalog) RenderDocs() string {
 	}
 
 	b.WriteString("## 索引\n\n")
-	fmt.Fprintf(&b, "- 规则总数：%d\n", len(c.RuleOrder))
+	fmt.Fprintf(&b, "- 规则总数：%d\n", len(ruleIDs))
 	fmt.Fprintf(&b, "- 已实现：%d\n", statusCounts["implemented"])
 	fmt.Fprintf(&b, "- 部分实现：%d\n", statusCounts["partial"])
 	fmt.Fprintf(&b, "- 计划中：%d\n", statusCounts["planned"])
-	fmt.Fprintf(&b, "- 预设总数：%d\n\n", len(c.PresetList))
+	fmt.Fprintf(&b, "- 预设总数：%d\n\n", presetCount)
 
 	b.WriteString("### 支持状态\n\n")
 	b.WriteString("| 状态 | 数量 |\n|---|---|\n")
@@ -111,7 +139,7 @@ func (c *Catalog) RenderDocs() string {
 
 	b.WriteString("\n### 规则总表\n\n")
 	b.WriteString("| 规则 | 级别 | 状态 | 语言 | 引擎 | 检查器 | 标题 |\n|---|---|---|---|---|---|---|\n")
-	for _, id := range c.RuleOrder {
+	for _, id := range ruleIDs {
 		r := c.Rules[id]
 		fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | `%s` | `%s` | %s |\n",
 			r.ID, r.Severity, r.Status, escapeCell(strings.Join(r.Languages, ", ")),
@@ -119,7 +147,7 @@ func (c *Catalog) RenderDocs() string {
 	}
 
 	b.WriteString("\n## 规则参考\n")
-	for _, id := range c.RuleOrder {
+	for _, id := range ruleIDs {
 		r := c.Rules[id]
 		fmt.Fprintf(&b, "\n### %s %s\n\n", r.ID, r.Title)
 		fmt.Fprintf(&b, "- 级别：`%s`\n", r.Severity)

@@ -41,6 +41,18 @@ type planRule struct {
 	Severity string
 }
 
+// implementedChecks 是可信执行器注册表；声明 implemented 不等于具备执行能力。
+var implementedChecks = map[string]bool{
+	"go.fatal-exit":      true,
+	"go.direct-print":    true,
+	"local.go.deny-call": true,
+}
+
+// CheckImplemented 判断检查器 ID 是否具备真实执行器。
+func CheckImplemented(check string) bool {
+	return implementedChecks[check]
+}
+
 // Run 执行所选预设的全部已实现规则，未实现强制项按覆盖故障处理。
 //
 // 参数：
@@ -59,7 +71,8 @@ func Run(ctx context.Context, opt Options) Result {
 		res.Coverage = append(res.Coverage, c)
 	}
 
-	matched, err := config.MatchFiles(opt.Root, opt.Config.Project.Include, opt.Config.Project.Exclude)
+	excludes := append(append([]string{}, opt.Config.Project.Exclude...), config.BusinessExcludePatterns(opt.Config)...)
+	matched, err := config.MatchFiles(opt.Root, opt.Config.Project.Include, excludes)
 	if err != nil {
 		res.Failures = append(res.Failures, report.Failure{Kind: "config", Message: err.Error()})
 		for _, sr := range opt.Selection.Rules {
@@ -83,9 +96,12 @@ func Run(ctx context.Context, opt Options) Result {
 	ruleByID := map[string]planRule{}
 	for _, sr := range opt.Selection.Rules {
 		r := sr.Rule
-		implemented := r.Status == "implemented" && catalog.EngineImplemented(r.Engine)
+		implemented := r.Status == "implemented" && catalog.EngineImplemented(r.Engine) && CheckImplemented(r.Check)
 		if !implemented {
 			reason := unsupportedReason(r)
+			if r.Status == "implemented" && !CheckImplemented(r.Check) {
+				reason = "检查器 " + r.Check + " 未登记可信执行器，声明 implemented 不构成实现证据"
+			}
 			if opt.Mode == "lint" {
 				res.Skipped = append(res.Skipped, report.Skipped{ID: r.ID, Reason: "快速模式跳过未实现规则: " + reason})
 				addCoverage(report.Coverage{ID: r.ID, State: "skipped", Files: 0, Reason: "快速模式跳过未实现规则"})

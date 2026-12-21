@@ -39,12 +39,18 @@ type Project struct {
 	Exclude []string `toml:"exclude"`
 }
 
+// Policy 表示本地规则来源声明，仅允许声明式目录，不包含命令或插件。
+type Policy struct {
+	Directories []string `toml:"directories"`
+}
+
 // Config 表示 .yofut.toml 的完整语义。
 type Config struct {
 	Schema  int               `toml:"schema"`
 	Extends []string          `toml:"extends"`
 	Project Project           `toml:"project"`
 	Rules   map[string]string `toml:"rules"`
+	Policy  Policy            `toml:"policy"`
 }
 
 // Load 读取并校验项目配置，拒绝未知字段与越界匹配模式。
@@ -88,6 +94,9 @@ func Load(root string) (*Config, []byte, error) {
 		if !catalog.IsSeverity(sev) {
 			return nil, data, fmt.Errorf("%s: 规则 %s 的目标级别 %q 不是 forbid、error、warn、off 之一", ConfigFileName, rid, sev)
 		}
+	}
+	if _, err := ValidatePolicyDirSyntax(cfg.Policy.Directories, "policy.directories"); err != nil {
+		return nil, data, fmt.Errorf("%s: %w", ConfigFileName, err)
 	}
 	return &cfg, data, nil
 }

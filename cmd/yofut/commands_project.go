@@ -23,15 +23,14 @@ type checkEntry struct {
 	Detail string `json:"detail"`
 }
 
-// buildExpectedLock 按当前内嵌规则、配置与工具计算期望锁，不修改任何文件。
+// buildExpectedLock 按当前合并规则、配置与工具计算期望锁，不修改任何文件。
 //
 // 参数：
-//   - cat：已加载规则目录
-//   - cfg：项目配置
+//   - cat：合并后的公共与本地规则目录
 //   - raw：配置文件原始内容
 //   - sel：解析后的规则选择
 //
-// 返回：期望锁与探测到的 Go 工具；需要 Go 工具但不可用时返回错误。
+// 返回：期望锁与探测到的 Go 工具；需要的外部工具不可用时返回错误。
 func buildExpectedLock(cat *catalog.Catalog, raw []byte, sel *catalog.Selection) (*config.Lock, *runner.GoTool, error) {
 	rulesDigest, err := config.DigestFS(standards.Assets, "rules")
 	if err != nil {
@@ -42,29 +41,14 @@ func buildExpectedLock(cat *catalog.Catalog, raw []byte, sel *catalog.Selection)
 		return nil, nil, err
 	}
 	configDigest := config.DigestFile(config.ConfigFileName, raw)
-
-	needGo := false
-	for _, sr := range sel.Rules {
-		if sr.Rule.Status == "implemented" && sr.Rule.Engine == "go.types" {
-			needGo = true
-			break
-		}
-	}
-	var goTool *runner.GoTool
-	tools := []config.ToolLock{}
-	platformTools := map[string]string{}
-	if needGo {
-		goTool, err = runner.ProbeGo()
-		if err != nil {
-			return nil, nil, fmt.Errorf("所选规则需要 Go 工具链，但探测失败: %w", err)
-		}
-		tools = append(tools, config.ToolLock{Name: "go", Version: goTool.Version})
-		platformTools["go"] = goTool.Digest
-	}
-	platforms := map[string]config.PlatformLock{
-		config.PlatformKey(): {Tools: platformTools},
+	tools, platforms, goTool, err := probeSelectedTools(sel)
+	if err != nil {
+		return nil, nil, fmt.Errorf("所选规则需要的外部工具不可用: %w", err)
 	}
 	lock := config.NewLock(toolVersion, catalog.RulesVersion, rulesDigest, presetsDigest, configDigest, tools, platforms)
+	if err := applyLocalLockFields(lock, cat, tools, platforms); err != nil {
+		return nil, nil, err
+	}
 	return lock, goTool, nil
 }
 
@@ -86,13 +70,7 @@ func cmdInit(opt *cliOptions, stdout, stderr io.Writer) int {
 		projectName = "project"
 	}
 	desiredConfig := []byte(config.RenderInitialConfig(projectName, opt.preset))
-	var lock *config.Lock
-	var lockErr error
-	if hasImplementedGo(sel) {
-		lock, _, lockErr = buildExpectedLock(cat, desiredConfig, sel)
-	} else {
-		lock, lockErr = buildExpectedLockNoTool(cat, desiredConfig)
-	}
+	lock, _, lockErr := buildExpectedLock(cat, desiredConfig, sel)
 	if lockErr != nil {
 		return writeCommandError(opt.format, stdout, stderr, lockErr.Error(), 2)
 	}
@@ -159,34 +137,6 @@ func cmdInit(opt *cliOptions, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// hasImplementedGo 判断选择中是否包含需要 Go 工具链的已实现规则。
-func hasImplementedGo(sel *catalog.Selection) bool {
-	for _, sr := range sel.Rules {
-		if sr.Rule.Status == "implemented" && sr.Rule.Engine == "go.types" {
-			return true
-		}
-	}
-	return false
-}
-
-// buildExpectedLockNoTool 为不含 Go 引擎的选择计算锁，不探测外部工具。
-func buildExpectedLockNoTool(cat *catalog.Catalog, raw []byte) (*config.Lock, error) {
-	rulesDigest, err := config.DigestFS(standards.Assets, "rules")
-	if err != nil {
-		return nil, err
-	}
-	presetsDigest, err := config.DigestFS(standards.Assets, "presets")
-	if err != nil {
-		return nil, err
-	}
-	configDigest := config.DigestFile(config.ConfigFileName, raw)
-	platforms := map[string]config.PlatformLock{
-		config.PlatformKey(): {Tools: map[string]string{}},
-	}
-	return config.NewLock(toolVersion, catalog.RulesVersion, rulesDigest, presetsDigest, configDigest,
-		[]config.ToolLock{}, platforms), nil
-}
-
 // outputCheckEntries 渲染 doctor/verify 的检查项。
 func outputCheckEntries(opt *cliOptions, checks []checkEntry, stdout, stderr io.Writer) int {
 	ok := true
@@ -228,31 +178,65 @@ func cmdDoctor(opt *cliOptions, stdout, stderr io.Writer) int {
 		OK:     true,
 		Detail: runtime.GOOS + "/" + runtime.GOARCH,
 	})
-	cat, catErr := catalog.Load(standards.Assets)
-	if catErr != nil {
-		checks = append(checks, checkEntry{Name: "规则目录", OK: false, Detail: catErr.Error()})
-		return outputCheckEntries(opt, checks, stdout, stderr)
-	}
-	cfg, _, cfgErr := config.Load(opt.root)
-	var sel *catalog.Selection
-	if cfgErr != nil {
-		checks = append(checks, checkEntry{Name: "项目配置", OK: false, Detail: cfgErr.Error()})
+	pc, perr := loadProject(opt.root)
+	if perr != nil {
+		checks = append(checks, checkEntry{Name: "项目配置与本地规则", OK: false, Detail: perr.Error()})
 	} else {
-		sel, cfgErr = cat.Resolve(cfg.Extends, cfg.Rules)
-		if cfgErr != nil {
-			checks = append(checks, checkEntry{Name: "项目配置", OK: false, Detail: cfgErr.Error()})
+		srcLabel := "builtin"
+		if len(pc.LocalSources) > 0 {
+			roots := make([]string, 0, len(pc.LocalSources))
+			for _, src := range pc.LocalSources {
+				roots = append(roots, src.Root)
+			}
+			srcLabel = "builtin + " + strings.Join(roots, ",")
+		}
+		checks = append(checks, checkEntry{
+			Name:   "项目配置与本地规则",
+			OK:     true,
+			Detail: fmt.Sprintf("预设: %s；来源: %s；规则: %d 条", strings.Join(pc.Cfg.Extends, ", "), srcLabel, len(pc.Cat.Rules)),
+		})
+	}
+	if pc != nil {
+		need := map[string]bool{}
+		for _, sr := range pc.Sel.Rules {
+			switch sr.Rule.Engine {
+			case "go.types":
+				need["go"] = true
+			case "c.ast":
+				need["gcc"] = true
+			case "rust.diag":
+				need["rustc"], need["cargo"], need["clippy"] = true, true, true
+			}
+		}
+		if !need["go"] {
+			need["go"] = true
+		}
+		for _, toolName := range []string{"go", "gcc", "rustc", "cargo", "clippy"} {
+			if !need[toolName] {
+				continue
+			}
+			list, err := runner.ProbeTools(map[string]bool{toolName: true})
+			label := "Go 工具"
+			if toolName != "go" {
+				label = "工具 " + toolName
+			}
+			if err != nil {
+				checks = append(checks, checkEntry{Name: label, OK: false, Detail: err.Error()})
+			} else {
+				checks = append(checks, checkEntry{Name: label, OK: true, Detail: list[0].Version})
+			}
+		}
+	} else {
+		tool, toolErr := runner.ProbeGo()
+		if toolErr != nil {
+			checks = append(checks, checkEntry{Name: "Go 工具", OK: false, Detail: toolErr.Error()})
 		} else {
-			checks = append(checks, checkEntry{Name: "项目配置", OK: true, Detail: "预设: " + strings.Join(cfg.Extends, ", ")})
+			checks = append(checks, checkEntry{Name: "Go 工具", OK: true, Detail: tool.Version})
 		}
 	}
-	tool, toolErr := runner.ProbeGo()
-	if toolErr != nil {
-		checks = append(checks, checkEntry{Name: "Go 工具", OK: false, Detail: toolErr.Error()})
-	} else {
-		checks = append(checks, checkEntry{Name: "Go 工具", OK: true, Detail: tool.Version})
-	}
-	if cfgErr == nil && cfg != nil && catErr == nil {
-		files, matchErr := config.MatchFiles(opt.root, cfg.Project.Include, cfg.Project.Exclude)
+	if pc != nil {
+		excludes := append(append([]string{}, pc.Cfg.Project.Exclude...), config.BusinessExcludePatterns(pc.Cfg)...)
+		files, matchErr := config.MatchFiles(opt.root, pc.Cfg.Project.Include, excludes)
 		if matchErr != nil {
 			checks = append(checks, checkEntry{Name: "文件覆盖", OK: false, Detail: matchErr.Error()})
 		} else {
@@ -269,33 +253,30 @@ func cmdDoctor(opt *cliOptions, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	_ = sel
 	return outputCheckEntries(opt, checks, stdout, stderr)
 }
 
-// cmdVerify 校验配置、锁、预设、例外、基线与适配器可用性，不执行规则。
+// cmdVerify 校验配置、锁、预设、本地来源、例外、基线与适配器可用性，不执行规则。
 func cmdVerify(opt *cliOptions, stdout, stderr io.Writer) int {
 	checks := []checkEntry{}
-	cat, catErr := catalog.Load(standards.Assets)
-	if catErr != nil {
-		checks = append(checks, checkEntry{Name: "规则与预设目录", OK: false, Detail: catErr.Error()})
+	pc, perr := loadProject(opt.root)
+	if perr != nil {
+		checks = append(checks, checkEntry{Name: "项目配置与预设", OK: false, Detail: perr.Error()})
 		return outputCheckEntries(opt, checks, stdout, stderr)
 	}
-	checks = append(checks, checkEntry{Name: "规则与预设目录", OK: true, Detail: fmt.Sprintf("规则 %d 条，预设 %d 个", len(cat.Rules), len(cat.Presets))})
-
-	cfg, raw, cfgErr := config.Load(opt.root)
-	var sel *catalog.Selection
-	if cfgErr != nil {
-		checks = append(checks, checkEntry{Name: "项目配置", OK: false, Detail: cfgErr.Error()})
+	checks = append(checks, checkEntry{Name: "规则与预设目录", OK: true,
+		Detail: fmt.Sprintf("规则 %d 条，预设 %d 个", len(pc.Cat.Rules), len(pc.Cat.Presets))})
+	checks = append(checks, checkEntry{Name: "项目配置与预设", OK: true,
+		Detail: fmt.Sprintf("规则 %d 条，预设: %s", len(pc.Sel.Rules), strings.Join(pc.Cfg.Extends, ", "))})
+	if len(pc.LocalSources) == 0 {
+		checks = append(checks, checkEntry{Name: "本地规则来源", OK: true, Detail: "未启用"})
 	} else {
-		sel, cfgErr = cat.Resolve(cfg.Extends, cfg.Rules)
-		if cfgErr != nil {
-			checks = append(checks, checkEntry{Name: "项目配置与预设", OK: false, Detail: cfgErr.Error()})
-		} else {
-			checks = append(checks, checkEntry{Name: "项目配置与预设", OK: true, Detail: fmt.Sprintf("规则 %d 条，预设: %s", len(sel.Rules), strings.Join(cfg.Extends, ", "))})
+		roots := make([]string, 0, len(pc.LocalSources))
+		for _, src := range pc.LocalSources {
+			roots = append(roots, src.Root)
 		}
+		checks = append(checks, checkEntry{Name: "本地规则来源", OK: true, Detail: strings.Join(roots, ", ")})
 	}
-
 	if _, excErr := config.LoadExceptions(opt.root); excErr != nil {
 		checks = append(checks, checkEntry{Name: "例外文件", OK: false, Detail: excErr.Error()})
 	} else {
@@ -306,41 +287,29 @@ func cmdVerify(opt *cliOptions, stdout, stderr io.Writer) int {
 	} else {
 		checks = append(checks, checkEntry{Name: "基线文件", OK: true, Detail: "有效（或未配置）"})
 	}
-
-	var tool *runner.GoTool
-	var toolErr error
-	if sel != nil && hasImplementedGo(sel) {
-		tool, toolErr = runner.ProbeGo()
-		if toolErr != nil {
-			checks = append(checks, checkEntry{Name: "工具适配器", OK: false, Detail: toolErr.Error()})
-		} else {
-			checks = append(checks, checkEntry{Name: "工具适配器", OK: true, Detail: "go: " + tool.Version})
-		}
+	expected, _, expErr := buildExpectedLock(pc.Cat, pc.Raw, pc.Sel)
+	if expErr != nil {
+		checks = append(checks, checkEntry{Name: "工具适配器", OK: false, Detail: expErr.Error()})
+		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: "工具不可用，无法核对锁文件"})
+		return outputCheckEntries(opt, checks, stdout, stderr)
+	}
+	if len(expected.Tools) == 0 {
+		checks = append(checks, checkEntry{Name: "工具适配器", OK: true, Detail: "所选规则无需外部工具"})
 	} else {
-		checks = append(checks, checkEntry{Name: "工具适配器", OK: true, Detail: "所选规则暂无已实现引擎"})
-	}
-
-	if cfgErr != nil || sel == nil {
-		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: "配置解析失败，无法核对锁文件"})
-		return outputCheckEntries(opt, checks, stdout, stderr)
-	}
-	if hasImplementedGo(sel) && tool == nil {
-		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: "工具不可用，无法核对锁文件工具摘要"})
-		return outputCheckEntries(opt, checks, stdout, stderr)
+		desc := make([]string, 0, len(expected.Tools))
+		for _, t := range expected.Tools {
+			desc = append(desc, t.Name+": "+t.Version)
+		}
+		checks = append(checks, checkEntry{Name: "工具适配器", OK: true, Detail: strings.Join(desc, "；")})
 	}
 	lock, rawLock, lockErr := config.ReadLock(opt.root)
 	if lockErr != nil {
 		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: lockErr.Error()})
 		return outputCheckEntries(opt, checks, stdout, stderr)
 	}
-	expected, _, expErr := buildExpectedLock(cat, raw, sel)
-	if expErr != nil {
-		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: expErr.Error()})
-		return outputCheckEntries(opt, checks, stdout, stderr)
-	}
 	diffs := config.CompareLock(lock, expected)
 	if len(diffs) > 0 {
-		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: "检测到漂移: " + strings.Join(diffs, "；")})
+		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: "检测到漂移: " + strings.Join(diffs, "；") + "；请显式运行 yofut lock --update"})
 	} else {
 		checks = append(checks, checkEntry{Name: "锁文件", OK: true, Detail: "摘要一致（" + config.LockFileDigest(rawLock) + "）"})
 	}
@@ -352,26 +321,13 @@ func cmdLock(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	if !opt.update || len(args) != 0 {
 		return writeCommandError(opt.format, stdout, stderr, "用法: yofut lock --update", 2)
 	}
-	cat, err := catalog.Load(standards.Assets)
-	if err != nil {
-		return writeCommandError(opt.format, stdout, stderr, "加载内嵌规则目录失败: "+err.Error(), 2)
-	}
-	cfg, raw, err := config.Load(opt.root)
+	pc, err := loadProject(opt.root)
 	if err != nil {
 		return writeCommandError(opt.format, stdout, stderr, err.Error(), 2)
 	}
-	sel, err := cat.Resolve(cfg.Extends, cfg.Rules)
+	expected, _, err := buildExpectedLock(pc.Cat, pc.Raw, pc.Sel)
 	if err != nil {
 		return writeCommandError(opt.format, stdout, stderr, err.Error(), 2)
-	}
-	expected, _, err := buildExpectedLock(cat, raw, sel)
-	if err != nil {
-		if !hasImplementedGo(sel) {
-			expected, err = buildExpectedLockNoTool(cat, raw)
-		}
-		if err != nil {
-			return writeCommandError(opt.format, stdout, stderr, err.Error(), 2)
-		}
 	}
 	newBytes, err := expected.Marshal()
 	if err != nil {
@@ -399,7 +355,7 @@ func cmdLock(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	} else {
 		oldLock, oldErr := config.UnmarshalLock(oldBytes)
 		if oldErr != nil {
-			diffs = []string{"原锁文件无法解析: " + oldErr.Error()}
+			diffs = []string{"原锁文件无法解析（请显式更新）: " + oldErr.Error()}
 		} else {
 			diffs = config.CompareLock(oldLock, expected)
 			if len(diffs) == 0 {

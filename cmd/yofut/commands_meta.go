@@ -59,12 +59,8 @@ func writeJSON(stdout, stderr io.Writer, v any) int {
 	return 0
 }
 
-// cmdRules 列出规则最终等级、预设来源、实现状态与检查器。
+// cmdRules 列出规则最终等级、预设来源、来源、实现状态与检查器。
 func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
-	cat, err := catalog.Load(standards.Assets)
-	if err != nil {
-		return writeCommandError(opt.format, stdout, stderr, "加载内嵌规则目录失败: "+err.Error(), 2)
-	}
 	type row struct {
 		ID        string   `json:"id"`
 		Severity  string   `json:"severity"`
@@ -73,6 +69,7 @@ func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
 		Check     string   `json:"check"`
 		Preset    string   `json:"preset"`
 		Presets   []string `json:"presets"`
+		Source    string   `json:"source"`
 		Title     string   `json:"title"`
 		Languages []string `json:"languages"`
 		Missing   []string `json:"missingEvidence,omitempty"`
@@ -80,35 +77,29 @@ func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
 
 	var rows []row
 	cfgPath := filepath.Join(opt.root, config.ConfigFileName)
-	useSelection := false
-	var sel *catalog.Selection
 	if _, statErr := os.Stat(cfgPath); statErr == nil {
-		cfg, _, loadErr := config.Load(opt.root)
+		pc, loadErr := loadProject(opt.root)
 		if loadErr != nil {
 			return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
 		}
-		sel, loadErr = cat.Resolve(cfg.Extends, cfg.Rules)
-		if loadErr != nil {
-			return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
-		}
-		useSelection = true
-		_ = loadErr
-	}
-	if useSelection {
-		for _, sr := range sel.Rules {
+		for _, sr := range pc.Sel.Rules {
 			r := sr.Rule
 			rows = append(rows, row{
 				ID: r.ID, Severity: sr.Severity, Status: r.Status, Engine: r.Engine,
 				Check: r.Check, Preset: strings.Join(sr.Sources, ","), Presets: sr.Sources,
-				Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence,
+				Source: r.SourceLabel(), Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence,
 			})
 		}
 	} else {
+		cat, err := catalog.Load(standards.Assets)
+		if err != nil {
+			return writeCommandError(opt.format, stdout, stderr, "加载内嵌规则目录失败: "+err.Error(), 2)
+		}
 		for _, id := range cat.RuleOrder {
 			r := cat.Rules[id]
 			rows = append(rows, row{
 				ID: r.ID, Severity: r.Severity, Status: r.Status, Engine: r.Engine,
-				Check: r.Check, Preset: "-", Presets: []string{},
+				Check: r.Check, Preset: "-", Presets: []string{}, Source: "builtin",
 				Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence,
 			})
 		}
@@ -122,9 +113,9 @@ func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
 		return writeJSON(stdout, stderr, obj)
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "规则 ID\t级别\t状态\t检查器\t预设来源\t引擎\t标题")
+	fmt.Fprintln(tw, "规则 ID\t级别\t状态\t检查器\t预设来源\t来源\t引擎\t标题")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Severity, r.Status, r.Check, r.Preset, r.Engine, r.Title)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Severity, r.Status, r.Check, r.Preset, r.Source, r.Engine, r.Title)
 	}
 	tw.Flush()
 	return 0
@@ -136,9 +127,19 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		return writeCommandError(opt.format, stdout, stderr, "用法: yofut explain <规则ID>", 2)
 	}
 	id := args[0]
-	cat, err := catalog.Load(standards.Assets)
-	if err != nil {
-		return writeCommandError(opt.format, stdout, stderr, "加载内嵌规则目录失败: "+err.Error(), 2)
+	var cat *catalog.Catalog
+	if _, statErr := os.Stat(filepath.Join(opt.root, config.ConfigFileName)); statErr == nil {
+		pc, loadErr := loadProject(opt.root)
+		if loadErr != nil {
+			return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
+		}
+		cat = pc.Cat
+	} else {
+		publicCat, loadErr := catalog.Load(standards.Assets)
+		if loadErr != nil {
+			return writeCommandError(opt.format, stdout, stderr, "加载内嵌规则目录失败: "+loadErr.Error(), 2)
+		}
+		cat = publicCat
 	}
 	r, ok := cat.RuleByID(id)
 	if !ok {
@@ -146,7 +147,7 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	}
 	var posFiles, negFiles []fixtureView
 	if r.Positive != "" {
-		files, ferr := cat.FixtureFiles(r.Positive)
+		files, ferr := cat.RuleFixtureFiles(r, r.Positive)
 		if ferr != nil {
 			return writeCommandError(opt.format, stdout, stderr, ferr.Error(), 2)
 		}
@@ -155,7 +156,7 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if r.Negative != "" {
-		files, ferr := cat.FixtureFiles(r.Negative)
+		files, ferr := cat.RuleFixtureFiles(r, r.Negative)
 		if ferr != nil {
 			return writeCommandError(opt.format, stdout, stderr, ferr.Error(), 2)
 		}
@@ -174,6 +175,8 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 			Languages       []string      `json:"languages"`
 			Engine          string        `json:"engine"`
 			Check           string        `json:"check"`
+			Source          string        `json:"source"`
+			SourcePath      string        `json:"sourcePath"`
 			Reason          string        `json:"reason"`
 			Remedy          string        `json:"remedy"`
 			Boundary        string        `json:"boundary,omitempty"`
@@ -186,6 +189,7 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}{
 			Schema: 1, ID: r.ID, Title: r.Title, Severity: r.Severity, Status: r.Status,
 			Scope: r.Scope, Languages: r.Languages, Engine: r.Engine, Check: r.Check,
+			Source: r.SourceLabel(), SourcePath: r.SourcePath,
 			Reason: r.Reason, Remedy: r.Remedy, Boundary: r.Boundary,
 			Positive: r.Positive, Negative: r.Negative,
 			MissingEvidence: r.MissingEvidence, Uncovered: r.Uncovered,
@@ -207,6 +211,7 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stdout, "语言: %s\n", strings.Join(r.Languages, ", "))
 	fmt.Fprintf(stdout, "引擎: %s\n", r.Engine)
 	fmt.Fprintf(stdout, "检查器: %s\n", r.Check)
+	fmt.Fprintf(stdout, "来源: %s\n", r.SourceLabel())
 	fmt.Fprintf(stdout, "原因: %s\n", r.Reason)
 	fmt.Fprintf(stdout, "修复: %s\n", r.Remedy)
 	if r.Boundary != "" {

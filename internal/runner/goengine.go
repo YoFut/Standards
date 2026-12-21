@@ -124,10 +124,12 @@ func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules 
 
 	var out []rawEngineDiag
 	seenDiag := map[string]bool{}
+	baseAnalyzed := 0
 	for _, p := range pkgs {
 		if !isBasePackage(p) || pkgFailed[p.ID] || p.TypesInfo == nil || p.Fset == nil || p.Types == nil {
 			continue
 		}
+		baseAnalyzed++
 		for _, an := range analyzers {
 			ref := analyzerRule[an.Name]
 			findings, runErr := runRuleAnalyzer(p, an)
@@ -170,6 +172,9 @@ func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules 
 				})
 			}
 		}
+	}
+	if baseAnalyzed == 0 {
+		addFailure("package", "", "", "未加载到任何可分析的目标 Go 包：请确认模块 go.mod 与包解析完整")
 	}
 	return out, failures
 }

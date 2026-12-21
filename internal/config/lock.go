@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/YoFut/Standards/internal/catalog"
 )
 
 var digestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -27,16 +29,26 @@ type PlatformLock struct {
 	Tools map[string]string `json:"tools"`
 }
 
+// LocalSourceLock 记录单个本地策略目录的规则、预设与夹具摘要。
+type LocalSourceLock struct {
+	Root           string `json:"root"`
+	RulesDigest    string `json:"rulesDigest"`
+	PresetsDigest  string `json:"presetsDigest"`
+	FixturesDigest string `json:"fixturesDigest"`
+}
+
 // Lock 表示 .yofut.lock 的完整内容。
 type Lock struct {
-	Schema        int                     `json:"schema"`
-	CLIVersion    string                  `json:"cliVersion"`
-	RulesVersion  string                  `json:"rulesVersion"`
-	RulesDigest   string                  `json:"rulesDigest"`
-	PresetsDigest string                  `json:"presetsDigest"`
-	ConfigDigest  string                  `json:"configDigest"`
-	Tools         []ToolLock              `json:"tools"`
-	Platforms     map[string]PlatformLock `json:"platforms"`
+	Schema         int                     `json:"schema"`
+	CLIVersion     string                  `json:"cliVersion"`
+	RulesVersion   string                  `json:"rulesVersion"`
+	RulesDigest    string                  `json:"rulesDigest"`
+	PresetsDigest  string                  `json:"presetsDigest"`
+	ConfigDigest   string                  `json:"configDigest"`
+	Tools          []ToolLock              `json:"tools"`
+	Platforms      map[string]PlatformLock `json:"platforms"`
+	LocalSources   []LocalSourceLock       `json:"localSources,omitempty"`
+	AdaptersDigest string                  `json:"adaptersDigest,omitempty"`
 }
 
 // PlatformKey 返回当前运行平台键，如 windows/amd64。
@@ -152,6 +164,26 @@ func (l *Lock) Validate() error {
 			}
 		}
 	}
+	seenRoots := map[string]bool{}
+	for i, src := range l.LocalSources {
+		if err := catalog.ValidateRelativePath(src.Root); err != nil {
+			return fmt.Errorf("%s: localSources[%d].root 无效: %w", LockFileName, i, err)
+		}
+		if seenRoots[src.Root] {
+			return fmt.Errorf("%s: localSources 含重复根目录 %q", LockFileName, src.Root)
+		}
+		seenRoots[src.Root] = true
+		for name, val := range map[string]string{
+			"rulesDigest": src.RulesDigest, "presetsDigest": src.PresetsDigest, "fixturesDigest": src.FixturesDigest,
+		} {
+			if !digestPattern.MatchString(val) {
+				return fmt.Errorf("%s: localSources[%d].%s 不是合法的 sha256 摘要", LockFileName, i, name)
+			}
+		}
+	}
+	if l.AdaptersDigest != "" && !digestPattern.MatchString(l.AdaptersDigest) {
+		return fmt.Errorf("%s: 字段 adaptersDigest 不是合法的 sha256 摘要", LockFileName)
+	}
 	return nil
 }
 
@@ -234,6 +266,52 @@ func CompareLock(lock, want *Lock) []string {
 		case lv != wv:
 			diffs = append(diffs, fmt.Sprintf("工具 %s 版本漂移: 锁文件 %q，当前 %q", name, lv, wv))
 		}
+	}
+	lockLocal := map[string]LocalSourceLock{}
+	for _, src := range lock.LocalSources {
+		lockLocal[src.Root] = src
+	}
+	wantLocal := map[string]LocalSourceLock{}
+	for _, src := range want.LocalSources {
+		wantLocal[src.Root] = src
+	}
+	localRoots := make([]string, 0, len(lockLocal)+len(wantLocal))
+	seenLocal := map[string]bool{}
+	for root := range lockLocal {
+		if !seenLocal[root] {
+			seenLocal[root] = true
+			localRoots = append(localRoots, root)
+		}
+	}
+	for root := range wantLocal {
+		if !seenLocal[root] {
+			seenLocal[root] = true
+			localRoots = append(localRoots, root)
+		}
+	}
+	sort.Strings(localRoots)
+	for _, root := range localRoots {
+		lv, lok := lockLocal[root]
+		wv, wok := wantLocal[root]
+		switch {
+		case !lok:
+			diffs = append(diffs, fmt.Sprintf("锁文件缺少本地规则来源 %s 的摘要（本地规则或 policy 目录已启用），锁文件漂移", root))
+		case !wok:
+			diffs = append(diffs, fmt.Sprintf("锁文件包含已移除的本地规则来源 %s，锁文件漂移", root))
+		default:
+			if lv.RulesDigest != wv.RulesDigest {
+				diffs = append(diffs, fmt.Sprintf("本地规则来源 %s 的规则摘要漂移: 锁文件 %s，当前 %s", root, lv.RulesDigest, wv.RulesDigest))
+			}
+			if lv.PresetsDigest != wv.PresetsDigest {
+				diffs = append(diffs, fmt.Sprintf("本地规则来源 %s 的预设摘要漂移: 锁文件 %s，当前 %s", root, lv.PresetsDigest, wv.PresetsDigest))
+			}
+			if lv.FixturesDigest != wv.FixturesDigest {
+				diffs = append(diffs, fmt.Sprintf("本地规则来源 %s 的夹具摘要漂移: 锁文件 %s，当前 %s", root, lv.FixturesDigest, wv.FixturesDigest))
+			}
+		}
+	}
+	if lock.AdaptersDigest != want.AdaptersDigest {
+		diffs = append(diffs, fmt.Sprintf("本地适配器版本摘要漂移: 锁文件 %q，当前 %q", lock.AdaptersDigest, want.AdaptersDigest))
 	}
 	for plat, wantPlat := range want.Platforms {
 		lockPlat, ok := lock.Platforms[plat]

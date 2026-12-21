@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
-	"regexp"
-	"sort"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -110,8 +108,6 @@ var categoryOrder = []string{
 	"c", "cpp", "esp32", "rust",
 }
 
-var ruleIDPattern = regexp.MustCompile(`^YF-[A-Z]+-[0-9]{3}$`)
-
 // Rule 表示一条独立规则定义，对应 rules/<类别>/<ID>.toml。
 type Rule struct {
 	Schema          int            `toml:"schema"`
@@ -134,6 +130,9 @@ type Rule struct {
 
 	Category   string `toml:"-"`
 	SourcePath string `toml:"-"`
+	SourceKind string `toml:"-"`
+	SourceRoot string `toml:"-"`
+	sourceFS   fs.FS
 }
 
 // Preset 表示预设规则组合，对应 presets/*.toml。
@@ -144,6 +143,8 @@ type Preset struct {
 	Rules      []string `toml:"rules"`
 	Release    bool     `toml:"release"`
 	SourcePath string   `toml:"-"`
+	SourceKind string   `toml:"-"`
+	SourceRoot string   `toml:"-"`
 }
 
 // Catalog 保存已校验的规则与预设定义。
@@ -153,6 +154,7 @@ type Catalog struct {
 	Presets    map[string]*Preset
 	PresetList []string
 	FS         fs.FS
+	Sources    []Source
 }
 
 // EngineByName 返回引擎登记信息，未登记时返回 false。
@@ -222,122 +224,57 @@ func findKeyLine(content, key string) int {
 	return 0
 }
 
-// Load 从资源根目录加载并校验全部规则、预设与继承关系。
+// Load 从公共资源根目录加载并校验全部规则、预设与继承关系。
 //
 // 参数：
 //   - fsys：包含 rules/、presets/、fixtures/ 的资源文件系统
 //
 // 返回：校验失败的目录返回带路径定位的错误。
 func Load(fsys fs.FS) (*Catalog, error) {
-	c := &Catalog{
-		Rules:   map[string]*Rule{},
-		Presets: map[string]*Preset{},
-		FS:      fsys,
-	}
-
-	rulePaths, err := fs.Glob(fsys, "rules/*/*.toml")
-	if err != nil {
-		return nil, fmt.Errorf("扫描规则目录失败: %w", err)
-	}
-	if len(rulePaths) == 0 {
-		return nil, fmt.Errorf("未找到规则文件 rules/*/*.toml")
-	}
-	sort.Strings(rulePaths)
-
-	checkOwner := map[string]string{}
-	for _, p := range rulePaths {
-		r, err := loadRule(fsys, p)
-		if err != nil {
-			return nil, err
-		}
-		if prev, dup := c.Rules[r.ID]; dup {
-			return nil, fmt.Errorf("%s: 重复规则 ID %q（已存在于 %s）", p, r.ID, prev.SourcePath)
-		}
-		if prev, dup := checkOwner[r.Check]; dup {
-			return nil, fmt.Errorf("%s: 重复检查器 ID %q（已存在于 %s）", p, r.Check, prev)
-		}
-		checkOwner[r.Check] = p
-		c.Rules[r.ID] = r
-		c.RuleOrder = append(c.RuleOrder, r.ID)
-	}
-
-	catRank := map[string]int{}
-	for i, cat := range categoryOrder {
-		catRank[cat] = i
-	}
-	sort.SliceStable(c.RuleOrder, func(i, j int) bool {
-		ri, rj := c.Rules[c.RuleOrder[i]], c.Rules[c.RuleOrder[j]]
-		ai, aok := catRank[ri.Category]
-		aj, ajok := catRank[rj.Category]
-		if !aok {
-			ai = len(categoryOrder)
-		}
-		if !ajok {
-			aj = len(categoryOrder)
-		}
-		if ai != aj {
-			return ai < aj
-		}
-		return ri.ID < rj.ID
-	})
-
-	presetPaths, err := fs.Glob(fsys, "presets/*.toml")
-	if err != nil {
-		return nil, fmt.Errorf("扫描预设目录失败: %w", err)
-	}
-	sort.Strings(presetPaths)
-	for _, p := range presetPaths {
-		pr, err := loadPreset(fsys, p)
-		if err != nil {
-			return nil, err
-		}
-		if prev, dup := c.Presets[pr.Name]; dup {
-			return nil, fmt.Errorf("%s: 重复预设名称 %q（已存在于 %s）", p, pr.Name, prev.SourcePath)
-		}
-		c.Presets[pr.Name] = pr
-		c.PresetList = append(c.PresetList, pr.Name)
-	}
-	sort.Strings(c.PresetList)
-
-	if err := c.validatePresetGraph(); err != nil {
-		return nil, err
-	}
-	return c, nil
+	return LoadSources([]Source{{Kind: "builtin", Root: "builtin", FS: fsys}})
 }
 
-// loadRule 读取并校验单个规则文件。
-func loadRule(fsys fs.FS, p string) (*Rule, error) {
-	data, err := fs.ReadFile(fsys, p)
+// loadRule 读取并校验单个规则文件，保留来源信息与受限夹具文件系统。
+func loadRule(src Source, p string) (*Rule, error) {
+	display := src.DisplayPath(p)
+	data, err := fs.ReadFile(src.FS, p)
 	if err != nil {
-		return nil, fmt.Errorf("%s: 读取规则失败: %w", p, err)
+		return nil, fmt.Errorf("%s: 读取规则失败: %w", display, err)
 	}
 	var r Rule
-	if err := DecodeTOMLStrict(data, p, &r); err != nil {
+	if err := DecodeTOMLStrict(data, display, &r); err != nil {
 		return nil, err
 	}
 	parts := strings.Split(p, "/")
 	if len(parts) != 3 {
-		return nil, fmt.Errorf("%s: 规则路径必须为 rules/<类别>/<ID>.toml", p)
+		return nil, fmt.Errorf("%s: 规则路径必须为 rules/<类别>/<ID>.toml", display)
 	}
 	r.Category = parts[1]
-	r.SourcePath = p
+	r.SourcePath = display
+	r.SourceKind = src.Kind
+	r.SourceRoot = src.Root
+	r.sourceFS = src.FS
 	base := strings.TrimSuffix(parts[2], ".toml")
 	if r.ID != base {
-		return nil, fmt.Errorf("%s: id %q 与文件名 %q 不一致", p, r.ID, base)
+		return nil, fmt.Errorf("%s: id %q 与文件名 %q 不一致", display, r.ID, base)
 	}
-	if err := validateRule(fsys, &r); err != nil {
-		return nil, fmt.Errorf("%s: %w", p, err)
+	if err := validateRule(src, &r); err != nil {
+		return nil, fmt.Errorf("%s: %w", display, err)
 	}
 	return &r, nil
 }
 
 // validateRule 校验规则字段完整性以及夹具和引擎登记。
-func validateRule(fsys fs.FS, r *Rule) error {
+func validateRule(src Source, r *Rule) error {
 	if r.Schema != SchemaVersion {
 		return fmt.Errorf("字段 schema 值 %d 不受支持，应为 %d", r.Schema, SchemaVersion)
 	}
-	if !ruleIDPattern.MatchString(r.ID) {
-		return fmt.Errorf("字段 id 值 %q 格式错误，应为组织前缀-类别-三位数字", r.ID)
+	if src.Kind == "local" {
+		if err := validateLocalID(r.ID); err != nil {
+			return err
+		}
+	} else if !publicRuleIDPattern.MatchString(r.ID) {
+		return fmt.Errorf("字段 id 值 %q 格式错误，公共规则必须使用 YF 前缀", r.ID)
 	}
 	if strings.TrimSpace(r.Title) == "" {
 		return fmt.Errorf("字段 title 不能为空")
@@ -380,20 +317,14 @@ func validateRule(fsys fs.FS, r *Rule) error {
 		if !eng.Implemented {
 			return fmt.Errorf("规则标记 implemented 但引擎 %q 尚未实现", r.Engine)
 		}
-		if err := validateFixture(fsys, r.Positive, "positive"); err != nil {
-			return err
-		}
-		if err := validateFixture(fsys, r.Negative, "negative"); err != nil {
+		if err := validateRuleFixtures(src, r, true); err != nil {
 			return err
 		}
 	case "partial":
 		if len(r.Uncovered) == 0 {
 			return fmt.Errorf("规则标记 partial 但字段 uncovered 为空")
 		}
-		if err := validateFixture(fsys, r.Positive, "positive"); err != nil {
-			return err
-		}
-		if err := validateFixture(fsys, r.Negative, "negative"); err != nil {
+		if err := validateRuleFixtures(src, r, false); err != nil {
 			return err
 		}
 	case "planned":
@@ -414,6 +345,31 @@ func validateFixture(fsys fs.FS, fixture, field string) error {
 	}
 	if _, err := fs.Stat(fsys, fixture); err != nil {
 		return fmt.Errorf("字段 %s 指向的夹具 %q 不存在", field, fixture)
+	}
+	return nil
+}
+
+// validateRuleFixtures 校验正反夹具路径存在且位于来源根内。
+func validateRuleFixtures(src Source, r *Rule, requireHitPassLayout bool) error {
+	if err := validateFixture(src.FS, r.Positive, "positive"); err != nil {
+		return err
+	}
+	if err := validateFixture(src.FS, r.Negative, "negative"); err != nil {
+		return err
+	}
+	if src.Kind == "local" {
+		if !strings.HasPrefix(r.Positive, "fixtures/") {
+			return fmt.Errorf("字段 positive 必须位于 fixtures/ 下: %q", r.Positive)
+		}
+		if !strings.HasPrefix(r.Negative, "fixtures/") {
+			return fmt.Errorf("字段 negative 必须位于 fixtures/ 下: %q", r.Negative)
+		}
+		if requireHitPassLayout && !strings.HasSuffix(r.Positive, "/hit") {
+			return fmt.Errorf("字段 positive 应指向命中夹具目录 .../hit: %q", r.Positive)
+		}
+		if !strings.HasSuffix(r.Negative, "/pass") {
+			return fmt.Errorf("字段 negative 应指向通过夹具目录 .../pass: %q", r.Negative)
+		}
 	}
 	return nil
 }
@@ -473,27 +429,38 @@ func (r *Rule) Symbols() ([]string, error) {
 	return out, nil
 }
 
-// loadPreset 读取并校验单个预设文件。
-func loadPreset(fsys fs.FS, p string) (*Preset, error) {
-	data, err := fs.ReadFile(fsys, p)
+// loadPreset 读取并校验单个预设文件，区分公共预设与本地 namespace/profile。
+func loadPreset(src Source, p string) (*Preset, error) {
+	display := src.DisplayPath(p)
+	data, err := fs.ReadFile(src.FS, p)
 	if err != nil {
-		return nil, fmt.Errorf("%s: 读取预设失败: %w", p, err)
+		return nil, fmt.Errorf("%s: 读取预设失败: %w", display, err)
 	}
 	var pr Preset
-	if err := DecodeTOMLStrict(data, p, &pr); err != nil {
+	if err := DecodeTOMLStrict(data, display, &pr); err != nil {
 		return nil, err
 	}
-	pr.SourcePath = p
-	base := strings.TrimSuffix(path.Base(p), ".toml")
-	expected := base
+	pr.SourcePath = display
+	pr.SourceKind = src.Kind
+	pr.SourceRoot = src.Root
+	expected := ""
+	if src.Kind == "local" {
+		parts := strings.Split(p, "/")
+		if len(parts) != 3 || parts[0] != "profiles" {
+			return nil, fmt.Errorf("%s: 本地预设路径必须为 profiles/<namespace>/<profile>.toml", display)
+		}
+		expected = parts[1] + "/" + strings.TrimSuffix(parts[2], ".toml")
+	} else {
+		expected = strings.TrimSuffix(path.Base(p), ".toml")
+	}
 	if pr.Schema != SchemaVersion {
-		return nil, fmt.Errorf("%s: 字段 schema 值 %d 不受支持，应为 %d", p, pr.Schema, SchemaVersion)
+		return nil, fmt.Errorf("%s: 字段 schema 值 %d 不受支持，应为 %d", display, pr.Schema, SchemaVersion)
 	}
 	if pr.Name != expected {
-		return nil, fmt.Errorf("%s: name %q 与文件位置期望的 %q 不一致", p, pr.Name, expected)
+		return nil, fmt.Errorf("%s: name %q 与文件位置期望的 %q 不一致", display, pr.Name, expected)
 	}
 	if len(pr.Rules) == 0 && len(pr.Extends) == 0 {
-		return nil, fmt.Errorf("%s: rules 与 extends 不能同时为空", p)
+		return nil, fmt.Errorf("%s: rules 与 extends 不能同时为空", display)
 	}
 	return &pr, nil
 }
@@ -544,6 +511,34 @@ func (c *Catalog) validatePresetGraph() error {
 	}
 	for _, name := range c.PresetList {
 		if err := visit(name); err != nil {
+			return err
+		}
+	}
+	eff := map[string]bool{}
+	var effective func(name string) (bool, error)
+	effective = func(name string) (bool, error) {
+		if v, ok := eff[name]; ok {
+			return v, nil
+		}
+		p := c.Presets[name]
+		if !p.Release {
+			eff[name] = false
+			return false, nil
+		}
+		for _, ext := range p.Extends {
+			ok, err := effective(ext)
+			if err != nil {
+				return false, err
+			}
+			if !ok {
+				return false, fmt.Errorf("%s: 预设 %q 声明 release=true 但继承的预设 %q 非发布（release=false），不得提升发布资格", p.SourcePath, name, ext)
+			}
+		}
+		eff[name] = true
+		return true, nil
+	}
+	for _, name := range c.PresetList {
+		if _, err := effective(name); err != nil {
 			return err
 		}
 	}

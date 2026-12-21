@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/report"
@@ -24,21 +23,12 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 		rep.AddFailure("config", "", "", "lint 为快速静态检查，不能用于发布报告（请使用 check --release）")
 		return finishEarly()
 	}
-	cat, err := catalog.Load(standards.Assets)
-	if err != nil {
-		rep.AddFailure("internal", "", "", "加载内嵌规则目录失败: "+err.Error())
-		return finishEarly()
-	}
-	cfg, raw, err := config.Load(opt.root)
+	pc, err := loadProject(opt.root)
 	if err != nil {
 		rep.AddFailure("config", "", "", err.Error())
 		return finishEarly()
 	}
-	sel, err := cat.Resolve(cfg.Extends, cfg.Rules)
-	if err != nil {
-		rep.AddFailure("config", "", "", err.Error())
-		return finishEarly()
-	}
+	sel := pc.Sel
 	lock, lockRaw, err := config.ReadLock(opt.root)
 	if err != nil {
 		rep.AddFailure("lock", "", "", err.Error())
@@ -46,13 +36,14 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 	}
 	rep.LockDigest = config.LockFileDigest(lockRaw)
 
-	expected, _, expErr := buildExpectedLock(cat, raw, sel)
+	expected, _, expErr := buildExpectedLock(pc.Cat, pc.Raw, sel)
 	if expErr == nil && expected != nil {
 		diffs := config.CompareLock(lock, expected)
 		if len(diffs) > 0 {
 			for _, d := range diffs {
 				rep.AddFailure("lock", "", "", d)
 			}
+			rep.AddFailure("lock", "", "", "锁文件与当前配置、规则或本地来源不一致，请显式运行 yofut lock --update 更新锁文件")
 			return finishEarly()
 		}
 	}
@@ -72,7 +63,7 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 
 	res := runner.Run(context.Background(), runner.Options{
 		Root:      opt.root,
-		Config:    cfg,
+		Config:    pc.Cfg,
 		Selection: sel,
 		Mode:      mode,
 	})
@@ -89,6 +80,9 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 			rep.Notice = "非发布用途：starter-go 仅为最小可运行示例，未覆盖完整 backend-go 规则"
 		} else {
 			rep.Notice = "非发布用途：普通 check 报告不具发布资格"
+		}
+		if hasLocalRule(sel) {
+			rep.Notice += "；包含本地规则（仅本项目可见）"
 		}
 	}
 
@@ -117,6 +111,16 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 func hasPreset(sel *catalog.Selection, name string) bool {
 	for _, p := range sel.Presets {
 		if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLocalRule 判断选择中是否包含本地来源规则。
+func hasLocalRule(sel *catalog.Selection) bool {
+	for _, sr := range sel.Rules {
+		if !sr.Rule.IsPublic() {
 			return true
 		}
 	}
