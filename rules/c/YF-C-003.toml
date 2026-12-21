@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-C-003"
+title = "VLA 或 alloca"
+languages = ["c"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "gcc"
+check = "c.dynamic-stack"
+reason = "VLA 与 alloca 会在运行期不可预测地扩张栈空间"
+remedy = "GCC -Werror=vla 和 AST，使用固定容量、调用方缓冲区"
+boundary = "使用固定容量或调用方缓冲区；以 GCC -Werror=vla 与 AST 联合判定"
+missing_evidence = [
+  "检查器 c.dynamic-stack 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

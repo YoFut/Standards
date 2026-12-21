@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-RS-001"
+title = "生产业务 unwrap、expect、unwrap_err、expect_err"
+languages = ["rust"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "clippy"
+check = "rust.unwrap"
+reason = "生产业务 unwrap 与 expect 在异常输入下直接 panic"
+remedy = "Clippy unwrap_used、expect_used，改用 Result 或显式匹配"
+boundary = "测试中的断言允许；生产业务必须改用 Result 或显式匹配"
+missing_evidence = [
+  "检查器 rust.unwrap 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-C-001"
+title = "调用 gets、strcpy、strcat、sprintf、vsprintf"
+languages = ["c"]
+severity = "forbid"
+status = "planned"
+scope = "production"
+engine = "clang"
+check = "c.unsafe-stdlib"
+reason = "无容量约束的标准库字符串函数会写越界"
+remedy = "Clang 类型解析检查标准库调用。改用显式容量，检查 snprintf 负值及截断"
+boundary = "按实际宏、包含路径及编译数据库进行类型解析；标准头、SDK 头、同名用户函数、注释和字符串须有负例"
+missing_evidence = [
+  "检查器 c.unsafe-stdlib 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

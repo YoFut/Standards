@@ -1,0 +1,13 @@
+schema = 1
+name = "db"
+extends = ["base"]
+rules = [
+  "YF-DB-001",
+  "YF-DB-002",
+  "YF-DB-003",
+  "YF-DB-004",
+  "YF-DB-005",
+  "YF-DB-006",
+  "YF-DB-007",
+]
+release = true

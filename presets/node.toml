@@ -1,0 +1,12 @@
+schema = 1
+name = "node"
+extends = ["typescript"]
+rules = [
+  "YF-JS-001",
+  "YF-JS-002",
+  "YF-JS-003",
+  "YF-NODE-001",
+  "YF-NODE-002",
+  "YF-NODE-003",
+]
+release = true

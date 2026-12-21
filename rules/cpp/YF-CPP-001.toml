@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-CPP-001"
+title = "无异常固件业务使用 throw、try、catch 或依赖 RTTI 的操作"
+languages = ["cpp"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "clang"
+check = "cpp.exceptions-rtti"
+reason = "无异常固件启用异常或 RTTI 会引入不可接受的代码体积与运行时依赖"
+remedy = "C++ AST，返回明确状态。先验证 SDK 兼容性再考虑改变编译选项"
+boundary = "先验证 SDK 兼容性再考虑改变编译选项"
+missing_evidence = [
+  "检查器 cpp.exceptions-rtti 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

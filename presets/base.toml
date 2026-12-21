@@ -1,0 +1,12 @@
+schema = 1
+name = "base"
+extends = []
+rules = [
+  "YF-BASE-001",
+  "YF-BASE-002",
+  "YF-BASE-003",
+  "YF-BASE-004",
+  "YF-BASE-005",
+  "YF-BASE-006",
+]
+release = true

@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-NODE-002"
+title = "在线请求主路径同步文件或同步子进程 API"
+languages = ["javascript", "typescript"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "node.ast"
+check = "node.sync-api"
+reason = "在线请求主路径调用同步文件或子进程 API 会阻塞事件循环"
+remedy = "异步 API。离线构建脚本可同步执行"
+boundary = "离线构建脚本可同步执行，需按入口区分在线请求路径"
+missing_evidence = [
+  "检查器 node.sync-api 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

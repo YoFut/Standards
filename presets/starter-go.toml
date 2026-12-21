@@ -1,0 +1,8 @@
+schema = 1
+name = "starter-go"
+extends = []
+rules = [
+  "YF-GO-001",
+  "YF-GO-009",
+]
+release = false

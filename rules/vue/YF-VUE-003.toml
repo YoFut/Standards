@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-VUE-003"
+title = "无边界深度 watch 或卸载未清理副作用"
+languages = ["typescript", "javascript"]
+severity = "warn"
+status = "planned"
+scope = "production"
+engine = "vue.lint"
+check = "vue.watch-cleanup"
+reason = "无边界深度 watch 与未清理副作用会持续占用资源"
+remedy = "缩小观察对象并清理"
+boundary = "缩小观察对象并显式清理"
+missing_evidence = [
+  "检查器 vue.watch-cleanup 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

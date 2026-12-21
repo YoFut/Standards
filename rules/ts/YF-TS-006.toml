@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-TS-006"
+title = "Promise 被丢弃、异步回调误传同步位置"
+languages = ["typescript"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "ts.types"
+check = "ts.promise-handling"
+reason = "丢弃 Promise 或误传异步回调会吞掉拒绝并破坏调用时序"
+remedy = "类型感知 lint，明确处理失败。void 本身不等于捕获拒绝"
+boundary = "void 本身不等于捕获拒绝；需明确处理失败路径"
+missing_evidence = [
+  "检查器 ts.promise-handling 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-DB-003"
+title = "Transaction 回调中用外部 DB 执行本应属于事务的写入"
+languages = ["go"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "gorm.types"
+check = "db.tx-external-write"
+reason = "事务回调中使用外部 DB 会脱离事务边界并破坏原子性"
+remedy = "识别回调参数及其别名，配套回滚测试"
+boundary = "识别回调参数及其别名；需配套回滚测试证明"
+missing_evidence = [
+  "检查器 db.tx-external-write 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

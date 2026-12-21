@@ -1,0 +1,116 @@
+# 开发接口约定
+
+## 文件和信任边界
+
+- rules/<类别>/<ID>.toml 为迁移后的规则源。presets/*.toml 组合规则，业务仓库的专用预设按[本地加载契约](local-policy.md)解析，公共发布不内嵌。配置仅引用内置检查器 ID，不能定义 shell 命令。插件、工具和批准摘要来自受保护版本，不从 PR 加载可执行插件。
+- 项目根目录使用 .yofut.toml 与 .yofut.lock。锁文件用 JSON，含 schema、CLI 版本、规则目录 SHA-256、预设与配置摘要、工具版本及各平台允许的摘要。摘要计算基于排序后的相对路径和内容，文本统一 LF，无时间戳、绝对路径或本机缓存名。排除锁文件自身。锁用于复现，可信来源由发布渠道另行验证。
+- 路径相对项目根，输出统一为 /。拒绝绝对 include、.. 越界和指向外部的链接。跨仓只允许操作者显式提供的第二根目录，配置不得自行扩大访问范围。机密文件不进入报告，检查器不打印环境变量和原始凭据。
+
+### 规则样例
+
+~~~toml
+schema = 1
+id = "YF-GO-009"
+title = "服务代码不直接打印"
+languages = ["go"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.direct-print"
+reason = "直接打印绕过统一日志处理"
+remedy = "改用项目批准的结构化日志"
+positive = "fixtures/YF-GO-009/hit"
+negative = "fixtures/YF-GO-009/pass"
+
+[params]
+symbols = ["fmt.Print", "fmt.Printf", "fmt.Println"]
+~~~
+
+样例描述 M1 完成后的状态。status 可取 planned、partial、implemented。后两种必须提供正反夹具，partial 还须列出未覆盖条件。规则级别为 forbid、error、warn、off。ID 唯一，格式为组织前缀、类别、三位数字。禁止同一文件多个规则或未登记 engine。positive 为应命中，negative 为应通过。
+
+### 预设与业务配置
+
+~~~toml
+# presets/starter-go.toml
+schema = 1
+name = "starter-go"
+extends = []
+rules = ["YF-GO-001", "YF-GO-009"]
+release = false
+~~~
+
+~~~toml
+# .yofut.toml
+schema = 1
+extends = ["starter-go"]
+
+[project]
+name = "demo"
+include = ["**/*.go"]
+exclude = ["vendor/**"]
+
+[rules]
+"YF-GO-009" = "warn"
+~~~
+
+** 匹配零到多级目录，根目录 main.go 必须命中。规则覆盖表只调级别，不替换检查器。冻结模式下配置变动先报漂移，显式重新生成锁后再运行。例外和基线的语义按 policy.md，文件名为 .yofut.exceptions.toml 与 .yofut.baseline.json。
+
+## CLI
+
+| 接口 | 必需行为 |
+|---|---|
+| yofut version | 输出工具、内嵌规则版本和平台 |
+| yofut init --preset starter-go | 在指定根生成配置与锁。已有不同内容时拒绝覆盖，不运行安装 |
+| yofut doctor | 检查工具可用性、版本、文件覆盖和目标环境，不自动下载 |
+| yofut rules | 列出最终等级、预设来源、实现状态和检查器 |
+| yofut explain YF-GO-009 | 输出规则原因、修复方式、命中与通过示例 |
+| yofut verify | 校验配置、锁、预设、例外和适配器可用性 |
+| yofut lint | 仅快速静态检查，报告不具发布资格 |
+| yofut check | 执行所选预设全部要求，starter 可验收但不能发布 |
+| yofut check --ci --frozen --format json | 离线、无交互、严格锁定，输出单个 JSON 对象 |
+| yofut check --release --frozen | 强制完整发布证据，拒绝 starter、缺失强制项及仅快速报告 |
+| yofut docs generate / yofut docs check | 分别生成参考页、只读核验生成结果 |
+| yofut baseline create / yofut baseline prune | 显式生成待审记录、仅移除消失项，普通运行不得写回 |
+| yofut lock --update | 显式生成锁差异，不更新业务工具链或安装包 |
+
+全局参数 --root 指定工作根，默认当前目录。--format 支持 text 和 json。--ci 不改变 warn 级别。退出码 0 表示所请求检查成功，可含警告；1 表示规则违反；2 表示调用、配置、锁、覆盖、工具或内部故障。优先级 2 高于 1 高于 0。示例与 CI 应调用编译后的程序验证退出码，go run 可能改变退出码。
+
+### JSON 报告样例
+
+~~~json
+{
+  "schema": 1,
+  "mode": "check",
+  "releaseEligible": false,
+  "exitCode": 0,
+  "coverage": [
+    {"id":"YF-GO-001","state":"passed","files":1},
+    {"id":"YF-GO-009","state":"findings","files":1}
+  ],
+  "diagnostics": [
+    {
+      "id":"YF-GO-009",
+      "severity":"warn",
+      "path":"service.go",
+      "line":8,
+      "column":3,
+      "symbol":"Serve",
+      "message":"服务代码不直接打印",
+      "remedy":"改用批准的结构化日志",
+      "engine":"go.types"
+    }
+  ],
+  "summary":{"forbid":0,"error":0,"warn":1,"failures":0}
+}
+~~~
+
+位置从 1 开始，列统一为 UTF-8 字节位置，适配器转换 UTF-16 等原始坐标。缺少位置的全局诊断省略位置字段。按路径、行、列、ID、符号排序。JSON 模式 stdout 不混入日志。完整报告另含工具版本、锁摘要、失败原因、跳过项、例外与基线命中计数。coverage 状态为 passed、findings、failed、skipped、unsupported、not_applicable。仅完整 release 模式且所有强制证据满足才可将 releaseEligible 设为 true。
+
+## 检查器调用约定
+
+1. 加载规则和目标文件，构建不可变执行计划。按工具、工作根和目标合并调用，避免每条规则启动一次编译器。
+2. 原生适配器接收 context、目标、已批准可执行文件及参数数组。用独立进程和超时，禁止 shell 拼接。以限量输出解析结构化结果，截断、解析失败、启动异常和超时一律为工具故障。
+3. 只在已知的工具退出码与完整诊断一致时映射为规则违反。未知错误不可当作 warn。保留已有项目编译错误和原生拒绝项。不能因为只识别部分原生规则就吞掉其他编译失败。
+4. 不可信源码的编译、构建脚本、测试须在隔离的无生产秘密环境执行。静态检查不得隐式运行仓库脚本。完整检查调用事先审阅和锁定的测试入口，写入隔离缓存或临时副本。
+5. 路径归一、诊断去重、基线与例外匹配后输出。重复结果按同一语法位置及规则去重，不同位置不得合并。工具故障同时保留已收集的违规。

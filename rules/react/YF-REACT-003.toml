@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-REACT-003"
+title = "动态列表索引或随机 key、Effect 同步派生状态"
+languages = ["typescript", "javascript"]
+severity = "warn"
+status = "planned"
+scope = "production"
+engine = "react.lint"
+check = "react.keys-derived-state"
+reason = "动态索引或随机 key 与 Effect 派生状态会导致渲染不稳定与额外渲染"
+remedy = "优先稳定业务 ID 和渲染期派生"
+boundary = "优先稳定业务 ID 和渲染期派生"
+missing_evidence = [
+  "检查器 react.keys-derived-state 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

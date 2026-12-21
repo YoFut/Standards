@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-DB-006"
+title = "Save 全字段覆盖、无已知上限 Find"
+languages = ["go"]
+severity = "warn"
+status = "planned"
+scope = "production"
+engine = "gorm.types"
+check = "db.unbounded-query"
+reason = "Save 全字段覆盖与无界查询可能覆盖并发更新并耗尽内存"
+remedy = "显式字段和有界分页。小型字典需证明约束"
+boundary = "小型字典需证明约束；无界查询不得以静态数量推断安全"
+missing_evidence = [
+  "检查器 db.unbounded-query 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

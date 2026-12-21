@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-DB-005"
+title = "指定版本或归属条件更新忽略 RowsAffected 或 .Error"
+languages = ["go"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "gorm.types"
+check = "db.rows-affected"
+reason = "忽略 RowsAffected 或写入错误会掩盖零行冲突与数据异常"
+remedy = "处理零行冲突、异常多行与写入错误"
+boundary = "必须处理零行冲突、异常多行与写入错误"
+missing_evidence = [
+  "检查器 db.rows-affected 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

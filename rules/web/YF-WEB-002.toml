@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-WEB-002"
+title = "将服务端秘密暴露为客户端环境变量或打包进浏览器"
+languages = ["typescript", "javascript"]
+severity = "forbid"
+status = "planned"
+scope = "production"
+engine = "web.build"
+check = "web.secret-exposure"
+reason = "服务端秘密进入客户端环境变量或浏览器产物会被任何访问者获取"
+remedy = "检查变量分类与产物，公开 API 地址允许。仅输出变量名"
+boundary = "仅输出变量名，不回显值；公开 API 地址允许"
+missing_evidence = [
+  "检查器 web.secret-exposure 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

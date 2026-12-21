@@ -1,0 +1,6 @@
+schema = 1
+name = "backend-go"
+extends = ["go", "db"]
+rules = [
+]
+release = true

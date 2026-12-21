@@ -1,0 +1,9 @@
+schema = 1
+name = "react"
+extends = ["typescript"]
+rules = [
+  "YF-REACT-001",
+  "YF-REACT-002",
+  "YF-REACT-003",
+]
+release = true

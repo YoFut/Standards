@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-BASE-006"
+title = "正式构建关闭证书链或主机名校验"
+languages = ["any"]
+severity = "forbid"
+status = "planned"
+scope = "production"
+engine = "config.ast"
+check = "base.tls-verification"
+reason = "关闭证书链或主机名校验会使正式通信失去身份认证"
+remedy = "配置与调用检查，配套无效证书拒绝测试"
+boundary = "须以无效证书负向测试证明校验生效，不能只看配置项"
+missing_evidence = [
+  "检查器 base.tls-verification 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

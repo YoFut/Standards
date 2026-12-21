@@ -1,0 +1,200 @@
+// Package main 提供 yofut 命令行入口，负责参数解析、退出码与输出层。
+//
+// 文件类型：CLI 入口与参数解析
+//
+// 用法：
+//
+//	yofut [全局参数] <命令> [命令参数]
+//
+// 依赖方向：本包仅调用内部 catalog/config/runner/report，工具自身标准输出只在本包出现。
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// toolVersion 表示 CLI 版本，随发布构建可覆盖。
+var toolVersion = "0.1.0-dev"
+
+// cliOptions 保存命令行全局参数与位置参数。
+type cliOptions struct {
+	root      string
+	format    string
+	ci        bool
+	frozen    bool
+	release   bool
+	preset    string
+	update    bool
+	showHelp  bool
+	positions []string
+}
+
+// parseArgs 解析全局参数与位置参数，允许参数出现在命令任意位置。
+func parseArgs(args []string) (*cliOptions, error) {
+	opt := &cliOptions{root: ".", format: "text"}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
+			opt.showHelp = true
+		case a == "--ci":
+			opt.ci = true
+		case a == "--frozen":
+			opt.frozen = true
+		case a == "--release":
+			opt.release = true
+		case a == "--update":
+			opt.update = true
+		case a == "--root":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --root 缺少值")
+			}
+			i++
+			opt.root = args[i]
+		case strings.HasPrefix(a, "--root="):
+			opt.root = strings.TrimPrefix(a, "--root=")
+		case a == "--format":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --format 缺少值")
+			}
+			i++
+			opt.format = args[i]
+		case strings.HasPrefix(a, "--format="):
+			opt.format = strings.TrimPrefix(a, "--format=")
+		case a == "--preset":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --preset 缺少值")
+			}
+			i++
+			opt.preset = args[i]
+		case strings.HasPrefix(a, "--preset="):
+			opt.preset = strings.TrimPrefix(a, "--preset=")
+		case strings.HasPrefix(a, "-"):
+			return nil, fmt.Errorf("未知参数 %q", a)
+		default:
+			opt.positions = append(opt.positions, a)
+		}
+	}
+	if opt.format != "text" && opt.format != "json" {
+		return nil, fmt.Errorf("参数 --format 仅支持 text 或 json，收到 %q", opt.format)
+	}
+	abs, err := filepath.Abs(opt.root)
+	if err != nil {
+		return nil, fmt.Errorf("解析工作根失败: %w", err)
+	}
+	opt.root = filepath.Clean(abs)
+	if st, err := os.Stat(opt.root); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("工作根目录不存在或不是目录: %s", opt.root)
+	}
+	return opt, nil
+}
+
+// main 执行命令并以其退出码结束进程。
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run 执行解析后的命令，返回退出码 0/1/2。
+func run(args []string, stdout, stderr io.Writer) int {
+	opt, err := parseArgs(args)
+	if err != nil {
+		return writeCommandError("text", stdout, stderr, err.Error(), 2)
+	}
+	if opt.showHelp || len(opt.positions) == 0 {
+		usage := usageText()
+		if opt.showHelp {
+			fmt.Fprint(stdout, usage)
+			return 0
+		}
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	cmd := opt.positions[0]
+	rest := opt.positions[1:]
+	switch cmd {
+	case "version":
+		return cmdVersion(opt, stdout, stderr)
+	case "rules":
+		return cmdRules(opt, stdout, stderr)
+	case "explain":
+		return cmdExplain(opt, rest, stdout, stderr)
+	case "docs":
+		return cmdDocs(opt, rest, stdout, stderr)
+	case "init":
+		return cmdInit(opt, stdout, stderr)
+	case "doctor":
+		return cmdDoctor(opt, stdout, stderr)
+	case "verify":
+		return cmdVerify(opt, stdout, stderr)
+	case "lint":
+		return cmdCheck(opt, "lint", stdout, stderr)
+	case "check":
+		return cmdCheck(opt, "check", stdout, stderr)
+	case "lock":
+		return cmdLock(opt, rest, stdout, stderr)
+	case "baseline":
+		if len(rest) == 0 {
+			return writeCommandError(opt.format, stdout, stderr, "baseline 需要子命令 create 或 prune", 2)
+		}
+		return writeCommandError(opt.format, stdout, stderr,
+			"baseline "+strings.Join(rest, " ")+" 尚未在当前阶段实现（计划于 M2 提供），拒绝空成功占位", 2)
+	default:
+		return writeCommandError(opt.format, stdout, stderr, fmt.Sprintf("未知命令 %q", cmd), 2)
+	}
+}
+
+// usageText 返回中文命令行帮助。
+func usageText() string {
+	return `yofut - YoFut 主机质量检查工具
+
+用法:
+  yofut [全局参数] <命令> [命令参数]
+
+全局参数:
+  --root <目录>       指定工作根，默认当前目录
+  --format text|json  输出格式，默认 text
+  --ci                非交互模式，不改变 warn 级别
+  --frozen            严格校验锁文件摘要
+  --release           强制完整发布证据（仅 check）
+  --preset <名称>     init 使用的预设
+  --update            显式更新锁文件（lock 命令）
+
+命令:
+  version             输出工具、内嵌规则版本与平台
+  rules               列出最终等级、预设来源、实现状态和检查器
+  explain <规则ID>    输出规则原因、修复方式、命中与通过示例
+  init --preset <名>  生成 .yofut.toml 与 .yofut.lock
+  doctor              检查工具可用性、版本、文件覆盖与目标环境
+  verify              校验配置、锁、预设、例外、基线与适配器可用性
+  lint                快速静态检查（不具发布资格）
+  check               执行所选预设全部要求
+  docs generate|check 生成或只读核验规则参考页
+  lock --update       显式生成锁差异并更新锁文件
+  baseline create|prune  计划于 M2 提供
+
+退出码: 0 成功（可含警告）；1 规则违反；2 调用、配置、锁、覆盖、工具或内部故障。
+`
+}
+
+// writeCommandError 按输出格式写出命令级错误并返回给定退出码。
+func writeCommandError(format string, stdout, stderr io.Writer, msg string, code int) int {
+	if format == "json" {
+		obj := struct {
+			Schema   int    `json:"schema"`
+			Error    string `json:"error"`
+			ExitCode int    `json:"exitCode"`
+		}{Schema: 1, Error: msg, ExitCode: code}
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(obj)
+		return code
+	}
+	fmt.Fprintf(stderr, "错误: %s\n", msg)
+	return code
+}

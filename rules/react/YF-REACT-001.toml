@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-REACT-001"
+title = "违反 Hooks 调用规则、遗漏 Effect 依赖、异步 Effect 直接返回 Promise"
+languages = ["typescript", "javascript"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "react.lint"
+check = "react.hooks"
+reason = "违反 Hooks 调用规则或异步 Effect 会导致状态错乱与未处理的 Promise"
+remedy = "React lint，拆出异步函数并清理"
+boundary = "拆出异步函数并清理依赖，不以注释屏蔽规则"
+missing_evidence = [
+  "检查器 react.hooks 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

@@ -1,0 +1,15 @@
+schema = 1
+name = "go"
+extends = ["base"]
+rules = [
+  "YF-GO-001",
+  "YF-GO-002",
+  "YF-GO-003",
+  "YF-GO-004",
+  "YF-GO-005",
+  "YF-GO-006",
+  "YF-GO-007",
+  "YF-GO-008",
+  "YF-GO-009",
+]
+release = true

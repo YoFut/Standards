@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-WEB-003"
+title = "订阅、定时器、事件监听器或连接未发现清理路径"
+languages = ["typescript", "javascript"]
+severity = "warn"
+status = "planned"
+scope = "production"
+engine = "web.lifecycle"
+check = "web.resource-cleanup"
+reason = "未清理订阅、定时器、监听器或连接会在卸载后持续占用资源"
+remedy = "框架生命周期检查，加挂载卸载及请求竞态测试"
+boundary = "需挂载卸载及请求竞态测试，静态发现清理路径不等于运行验证"
+missing_evidence = [
+  "检查器 web.resource-cleanup 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

@@ -1,0 +1,16 @@
+schema = 1
+id = "YF-C-002"
+title = "使用 atoi、atol、atoll、atof、strtok 解析外部协议"
+languages = ["c"]
+severity = "error"
+status = "planned"
+scope = "production"
+engine = "clang"
+check = "c.protocol-parse"
+reason = "无错误反馈的解析函数无法校验完整输入与范围"
+remedy = "协议模块 AST。校验完整输入、范围与终止位置，使用独立解析状态"
+boundary = "校验完整输入、范围与终止位置，使用独立解析状态"
+missing_evidence = [
+  "检查器 c.protocol-parse 尚未实现",
+  "缺少命中夹具与通过夹具",
+]

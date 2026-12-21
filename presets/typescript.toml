@@ -1,0 +1,12 @@
+schema = 1
+name = "typescript"
+extends = ["base"]
+rules = [
+  "YF-TS-001",
+  "YF-TS-002",
+  "YF-TS-003",
+  "YF-TS-004",
+  "YF-TS-005",
+  "YF-TS-006",
+]
+release = true

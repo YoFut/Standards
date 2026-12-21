@@ -1,0 +1,289 @@
+// 本文件使用 go/packages 与 go/analysis 加载真实 Go 包并执行规则分析器。
+package runner
+
+import (
+	"context"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"golang.org/x/tools/go/analysis"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+
+	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/report"
+)
+
+// rawEngineDiag 表示尚未映射到报告模型的引擎诊断。
+type rawEngineDiag struct {
+	RuleID string
+	Path   string
+	Line   int
+	Column int
+	Symbol string
+}
+
+// analyzeGo 对 matchedGo 中的生产 Go 文件加载包并执行已选规则分析器。
+//
+// 参数：
+//   - ctx：调用上下文
+//   - root：项目根目录
+//   - matchedGo：include/exclude 命中的 Go 文件
+//   - rules：待执行的已实现规则
+//
+// 返回：去重后的诊断与所有包加载、类型检查或分析器故障。
+func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules []planRule) ([]rawEngineDiag, []report.Failure) {
+	var failures []report.Failure
+	failSeen := map[string]bool{}
+	addFailure := func(kind, ruleID, p, msg string) {
+		key := kind + "|" + ruleID + "|" + p + "|" + msg
+		if failSeen[key] {
+			return
+		}
+		failSeen[key] = true
+		failures = append(failures, report.Failure{Kind: kind, Rule: ruleID, Path: p, Message: msg})
+	}
+
+	matchedRel := map[string]bool{}
+	patternSet := map[string]bool{}
+	for _, f := range matchedGo {
+		if strings.HasSuffix(strings.ToLower(f.Rel), "_test.go") {
+			continue
+		}
+		matchedRel[f.Rel] = true
+		dir := path.Dir(f.Rel)
+		if dir == "." {
+			patternSet["."] = true
+		} else {
+			patternSet["./"+dir] = true
+		}
+	}
+	if len(matchedRel) == 0 {
+		addFailure("coverage", "", "", "无匹配源码文件：未找到符合 include/exclude 的生产 Go 文件")
+		return nil, failures
+	}
+	patterns := make([]string, 0, len(patternSet))
+	for p := range patternSet {
+		patterns = append(patterns, p)
+	}
+	sort.Strings(patterns)
+
+	cfg := &packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
+			packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo |
+			packages.NeedTypesSizes | packages.NeedImports,
+		Dir:     root,
+		Env:     offlineEnv(),
+		Tests:   true,
+		Context: ctx,
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
+	if err != nil {
+		addFailure("package", "", "", "加载 Go 包失败: "+truncateText(err.Error(), 400))
+		if len(pkgs) == 0 {
+			return nil, failures
+		}
+	}
+
+	pkgFailed := map[string]bool{}
+	for _, p := range pkgs {
+		if len(p.Errors) > 0 {
+			msgs := make([]string, 0, 3)
+			for i, e := range p.Errors {
+				if i >= 3 {
+					break
+				}
+				msgs = append(msgs, truncateText(e.Error(), 240))
+			}
+			pkgFailed[p.ID] = true
+			addFailure("package", p.PkgPath, "", "Go 包加载或类型检查失败: "+strings.Join(msgs, "; "))
+			continue
+		}
+		if p.IllTyped {
+			pkgFailed[p.ID] = true
+			addFailure("package", p.PkgPath, "", "Go 包类型信息不完整")
+		}
+	}
+
+	analyzers := make([]*analysis.Analyzer, 0, len(rules))
+	analyzerRule := map[string]*catalogRuleRef{}
+	for _, pr := range rules {
+		an, err := newRuleAnalyzer(pr.Rule)
+		if err != nil {
+			addFailure("config", pr.Rule.ID, "", err.Error())
+			continue
+		}
+		analyzers = append(analyzers, an)
+		analyzerRule[an.Name] = &catalogRuleRef{id: pr.Rule.ID}
+	}
+
+	var out []rawEngineDiag
+	seenDiag := map[string]bool{}
+	for _, p := range pkgs {
+		if !isBasePackage(p) || pkgFailed[p.ID] || p.TypesInfo == nil || p.Fset == nil || p.Types == nil {
+			continue
+		}
+		for _, an := range analyzers {
+			ref := analyzerRule[an.Name]
+			findings, runErr := runRuleAnalyzer(p, an)
+			if runErr != nil {
+				addFailure("tool", ref.id, "", "分析器执行失败: "+runErr.Error())
+				continue
+			}
+			for _, f := range findings {
+				if !f.pos.IsValid() {
+					continue
+				}
+				tpos := p.Fset.Position(f.pos)
+				if !tpos.IsValid() {
+					continue
+				}
+				abs, err := filepath.Abs(tpos.Filename)
+				if err != nil {
+					continue
+				}
+				rel, err := filepath.Rel(root, abs)
+				if err != nil {
+					continue
+				}
+				rel = filepath.ToSlash(rel)
+				if !matchedRel[rel] {
+					continue
+				}
+				symbol := enclosingFuncName(p, f.pos)
+				key := fmt.Sprintf("%s|%s|%d|%d|%s", ref.id, rel, tpos.Line, tpos.Column, symbol)
+				if seenDiag[key] {
+					continue
+				}
+				seenDiag[key] = true
+				out = append(out, rawEngineDiag{
+					RuleID: ref.id,
+					Path:   rel,
+					Line:   tpos.Line,
+					Column: tpos.Column,
+					Symbol: symbol,
+				})
+			}
+		}
+	}
+	return out, failures
+}
+
+// catalogRuleRef 保存分析器名称到规则 ID 的映射。
+type catalogRuleRef struct {
+	id string
+}
+
+// offlineEnv 构造默认离线环境，禁止工具链下载与工作区干扰。
+func offlineEnv() []string {
+	env := os.Environ()
+	env = setEnv(env, "GOPROXY", "off")
+	env = setEnv(env, "GOTOOLCHAIN", "local")
+	env = setEnv(env, "GOWORK", "off")
+	return env
+}
+
+// isBasePackage 判断是否为需要执行分析的基础包，排除测试变体与测试入口二进制。
+func isBasePackage(p *packages.Package) bool {
+	if p == nil || p.ID == "" {
+		return false
+	}
+	if strings.Contains(p.ID, " [") {
+		return false
+	}
+	if strings.HasSuffix(p.ID, ".test") {
+		return false
+	}
+	return p.ID == p.PkgPath
+}
+
+// rawFinding 保存单次分析器运行产生的原始诊断。
+type rawFinding struct {
+	pos     token.Pos
+	message string
+}
+
+// runRuleAnalyzer 构造 analysis.Pass 并按依赖顺序执行一个分析器。
+func runRuleAnalyzer(pkg *packages.Package, an *analysis.Analyzer) ([]rawFinding, error) {
+	var findings []rawFinding
+	base := &analysis.Pass{
+		Analyzer:     an,
+		Fset:         pkg.Fset,
+		Files:        pkg.Syntax,
+		OtherFiles:   pkg.OtherFiles,
+		IgnoredFiles: pkg.IgnoredFiles,
+		Pkg:          pkg.Types,
+		TypesInfo:    pkg.TypesInfo,
+		TypesSizes:   pkg.TypesSizes,
+		Report: func(d analysis.Diagnostic) {
+			findings = append(findings, rawFinding{pos: d.Pos, message: d.Message})
+		},
+		ResultOf: map[*analysis.Analyzer]any{},
+	}
+	results := map[*analysis.Analyzer]any{}
+	if _, err := execAnalyzer(an, base, results); err != nil {
+		return findings, err
+	}
+	return findings, nil
+}
+
+// execAnalyzer 递归执行前置分析器并运行目标分析器，捕获内部 panic。
+func execAnalyzer(a *analysis.Analyzer, base *analysis.Pass, results map[*analysis.Analyzer]any) (any, error) {
+	if res, ok := results[a]; ok {
+		return res, nil
+	}
+	p := *base
+	p.Analyzer = a
+	p.ResultOf = map[*analysis.Analyzer]any{}
+	for _, req := range a.Requires {
+		res, err := execAnalyzer(req, base, results)
+		if err != nil {
+			return nil, err
+		}
+		p.ResultOf[req] = res
+	}
+	res, err := runAnalyzerSafe(a, &p)
+	if err != nil {
+		return nil, err
+	}
+	results[a] = res
+	return res, nil
+}
+
+// runAnalyzerSafe 在捕获 panic 的情况下执行分析器。
+func runAnalyzerSafe(a *analysis.Analyzer, p *analysis.Pass) (res any, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			res = nil
+			err = fmt.Errorf("分析器 %s 内部异常: %v", a.Name, r)
+		}
+	}()
+	return a.Run(p)
+}
+
+// enclosingFuncName 查找包含指定位置的最内层函数声明名称。
+func enclosingFuncName(pkg *packages.Package, pos token.Pos) string {
+	var bestName string
+	var bestSpan token.Pos
+	for _, file := range pkg.Syntax {
+		for _, decl := range file.Decls {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if fd.Pos() <= pos && pos <= fd.End() {
+				span := fd.End() - fd.Pos()
+				if bestName == "" || span < bestSpan {
+					bestSpan = span
+					bestName = fd.Name.Name
+				}
+			}
+		}
+	}
+	return bestName
+}

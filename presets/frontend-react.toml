@@ -1,0 +1,12 @@
+schema = 1
+name = "frontend-react"
+extends = ["react"]
+rules = [
+  "YF-JS-001",
+  "YF-JS-002",
+  "YF-JS-003",
+  "YF-WEB-001",
+  "YF-WEB-002",
+  "YF-WEB-003",
+]
+release = true
