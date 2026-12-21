@@ -1,0 +1,6 @@
+{
+  "name": "demo",
+  "packageManager": "pnpm@10.0.0",
+  "dependencies": {"x": "1.0.0"},
+  "scripts": {"install": "pnpm install --frozen-lockfile"}
+}

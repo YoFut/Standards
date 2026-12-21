@@ -3,14 +3,12 @@ id = "YF-TS-002"
 title = "显式 any、as any、as unknown as T、宽泛 Function 或包装对象类型"
 languages = ["typescript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "ts.types"
+engine = "js.ast"
 check = "ts.explicit-any"
 reason = "显式 any 与宽泛类型会绕过类型检查并隐藏运行时错误"
+positive = "fixtures/YF-TS-002/hit"
+negative = "fixtures/YF-TS-002/pass"
 remedy = "类型 lint，unknown 收窄或明确签名；生成声明另设范围"
 boundary = "生成声明另设范围；需区分显式 any 与合法 unknown 收窄"
-missing_evidence = [
-  "检查器 ts.explicit-any 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

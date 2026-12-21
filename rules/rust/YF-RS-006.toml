@@ -3,14 +3,12 @@ id = "YF-RS-006"
 title = "下标、切片可能越界"
 languages = ["rust"]
 severity = "warn"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "clippy"
+engine = "rust.diag"
 check = "rust.indexing"
 reason = "未证明长度的下标与切片会触发越界 panic"
+positive = "fixtures/YF-RS-006/hit"
+negative = "fixtures/YF-RS-006/pass"
 remedy = "Clippy indexing_slicing。优先 get、先验长度证明"
 boundary = "优先 get 或先验长度证明；W 级不得被 -D warnings 意外升级"
-missing_evidence = [
-  "检查器 rust.indexing 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

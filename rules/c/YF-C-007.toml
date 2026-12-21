@@ -3,14 +3,15 @@ id = "YF-C-007"
 title = "任务函数的静态栈帧超过项目预算或动态栈无上界"
 languages = ["c"]
 severity = "warn"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "stack-usage"
+engine = "c.ast"
 check = "c.stack-usage"
 reason = "静态栈帧超预算或动态栈无上界会导致任务栈溢出"
+positive = "fixtures/YF-C-007/hit"
+negative = "fixtures/YF-C-007/pass"
 remedy = "读取 -fstack-usage 生成的 .su，单列未知值。预算按板型、任务配置"
 boundary = "单列未知值；预算按板型与任务配置，不能以单函数栈大小替代任务最大栈深"
-missing_evidence = [
-  "检查器 c.stack-usage 尚未实现",
-  "缺少命中夹具与通过夹具",
-]
+
+[params]
+budget_bytes = 512

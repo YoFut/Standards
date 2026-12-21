@@ -60,13 +60,18 @@ func parseSymbolSpecs(raws []string) ([]symbolSpec, error) {
 	return out, nil
 }
 
-// newRuleAnalyzer 根据规则参数构造一个 go/analysis 分析器。
-//
-// 参数：
-//   - rule：已校验的规则定义，params.symbols 为目标函数列表
-//
-// 返回：分析器；符号参数无法解析时返回错误。
+// newRuleAnalyzer 根据规则检查器 ID 构造对应 go/analysis 分析器。
 func newRuleAnalyzer(rule *catalog.Rule) (*analysis.Analyzer, error) {
+	switch rule.Check {
+	case "go.fatal-exit", "go.direct-print", "local.go.deny-call":
+		return newDirectCallAnalyzer(rule)
+	default:
+		return newGoRuleAnalyzer(rule)
+	}
+}
+
+// newDirectCallAnalyzer 根据 params.symbols 构造直接调用检查分析器。
+func newDirectCallAnalyzer(rule *catalog.Rule) (*analysis.Analyzer, error) {
 	raws, err := rule.Symbols()
 	if err != nil {
 		return nil, fmt.Errorf("规则 %s 的 symbols 参数无效: %w", rule.ID, err)

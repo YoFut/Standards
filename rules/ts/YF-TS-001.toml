@@ -3,14 +3,15 @@ id = "YF-TS-001"
 title = "应用未启用 strict、noImplicitReturns 或编译失败"
 languages = ["typescript"]
 severity = "error"
-status = "planned"
+status = "partial"
 scope = "production"
-engine = "tsc"
+engine = "js.ast"
 check = "ts.config"
 reason = "未启用严格配置或编译失败会让类型错误进入发布产物"
+positive = "fixtures/YF-TS-001/hit"
+negative = "fixtures/YF-TS-001/pass"
+uncovered = [
+  "未调用 tsc/vue-tsc 检查编译失败（本机未安装 tsc）",
+]
 remedy = "tsc 读取实际生效配置，Vue 使用 vue-tsc"
 boundary = "必须读取实际生效的 tsconfig；Vue 使用 vue-tsc 独立验证"
-missing_evidence = [
-  "检查器 ts.config 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

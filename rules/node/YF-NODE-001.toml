@@ -3,14 +3,12 @@ id = "YF-NODE-001"
 title = "外部输入传 shell、new Buffer、未完成初始化即暴露 allocUnsafe 结果"
 languages = ["javascript", "typescript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "node.ast"
+engine = "js.ast"
 check = "node.shell-buffer"
 reason = "外部输入进入 shell 或未初始化缓冲区会带来命令注入与信息泄露"
+positive = "fixtures/YF-NODE-001/hit"
+negative = "fixtures/YF-NODE-001/pass"
 remedy = "类型及调用检查，使用参数数组和已初始化缓冲区"
 boundary = "使用参数数组与已初始化缓冲区；按调用类型识别"
-missing_evidence = [
-  "检查器 node.shell-buffer 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

@@ -3,14 +3,12 @@ id = "YF-GO-007"
 title = "领域实体中使用 map[string]any、无校验的单返回类型断言"
 languages = ["go"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
 engine = "go.types"
 check = "go.domain-entity-types"
 reason = "领域实体使用弱类型映射或未校验断言会抹除业务约束并在运行期崩溃"
+positive = "fixtures/YF-GO-007/hit"
+negative = "fixtures/YF-GO-007/pass"
 remedy = "go/types 检查，使用 DTO、明确业务 ID 类型及受检转换"
 boundary = "按 go/types 解析类型；DTO、业务 ID 类型与受检转换分别校验"
-missing_evidence = [
-  "检查器 go.domain-entity-types 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

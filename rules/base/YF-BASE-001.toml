@@ -3,14 +3,12 @@ id = "YF-BASE-001"
 title = "发布使用未批准的工具、规则包或依赖版本，锁文件缺失或漂移"
 languages = ["any"]
 severity = "forbid"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "lock.verify"
+engine = "base.policy"
 check = "base.tool-lock"
 reason = "未批准版本或锁文件漂移会导致构建与检查结果不可复现"
+positive = "fixtures/YF-BASE-001/hit"
+negative = "fixtures/YF-BASE-001/pass"
 remedy = "校验清单及内容摘要，走显式升级"
 boundary = "锁用于复现，可信来源由发布渠道另行验证；不得以本机缓存或时间戳替代摘要"
-missing_evidence = [
-  "检查器 base.tool-lock 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

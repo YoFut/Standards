@@ -3,14 +3,12 @@ id = "YF-GO-004"
 title = "业务直接 http.Get/Post/PostForm、无上下文外呼或响应体泄漏"
 languages = ["go"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "go.analysis"
+engine = "go.types"
 check = "go.http-client"
 reason = "直接使用无上下文默认客户端或泄漏响应体会阻塞取消并耗尽连接"
+positive = "fixtures/YF-GO-004/hit"
+negative = "fixtures/YF-GO-004/pass"
 remedy = "类型识别、noctx、bodyclose，统一客户端限制超时和响应体"
 boundary = "按类型解析识别调用，统一客户端与响应体处理另行验证"
-missing_evidence = [
-  "检查器 go.http-client 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

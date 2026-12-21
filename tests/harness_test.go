@@ -196,6 +196,12 @@ type jsonReport struct {
 		Name    string `json:"name"`
 		Version string `json:"version"`
 	} `json:"tools"`
+	Exceptions struct {
+		Hits int `json:"hits"`
+	} `json:"exceptions"`
+	Baseline struct {
+		Hits int `json:"hits"`
+	} `json:"baseline"`
 }
 
 // decodeReport 解析单个 JSON 对象并校验没有额外尾随内容。
@@ -285,3 +291,13 @@ func copyTree(t *testing.T, src, dst string) {
 		t.Fatalf("复制目录 %s 失败: %v", src, err)
 	}
 }
+
+// TSCONFIG 是合成 TypeScript 项目的有效严格配置。
+const TSCONFIG = `{
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitReturns": true,
+    "exactOptionalPropertyTypes": true
+  }
+}
+`

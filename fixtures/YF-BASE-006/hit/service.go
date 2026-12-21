@@ -1,0 +1,7 @@
+package service
+
+import "crypto/tls"
+
+func NewClient() *tls.Config {
+	return &tls.Config{InsecureSkipVerify: true}
+}

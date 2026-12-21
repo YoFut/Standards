@@ -3,14 +3,12 @@ id = "YF-C-004"
 title = "格式串不安全、非 void 路径缺失返回、返回局部地址"
 languages = ["c"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "gcc"
+engine = "c.ast"
 check = "c.format-return"
 reason = "不安全格式串、缺失返回与返回局部地址会导致内存破坏或未定义行为"
+positive = "fixtures/YF-C-004/hit"
+negative = "fixtures/YF-C-004/pass"
 remedy = "GCC -Wformat=2 -Werror=format-security -Werror=return-type -Werror=return-local-addr"
 boundary = "以 GCC 对应警告为准并保留编译错误，不吞掉其他原生失败"
-missing_evidence = [
-  "检查器 c.format-return 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

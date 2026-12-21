@@ -3,14 +3,12 @@ id = "YF-RS-004"
 title = "unsafe 函数内隐式不安全操作、缺少安全依据或公开安全契约"
 languages = ["rust"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "clippy"
+engine = "rust.diag"
 check = "rust.unsafe-doc"
 reason = "unsafe 操作缺少安全依据或公开契约会使调用方无法判断前提"
+positive = "fixtures/YF-RS-004/hit"
+negative = "fixtures/YF-RS-004/pass"
 remedy = "rustc unsafe_op_in_unsafe_fn 与 Clippy undocumented_unsafe_blocks、missing_safety_doc"
 boundary = "逐符号核验 FFI 与 unsafe 块；缺少安全依据或公开契约即违规"
-missing_evidence = [
-  "检查器 rust.unsafe-doc 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

@@ -3,14 +3,12 @@ id = "YF-VUE-002"
 title = "computed 写入依赖、同元素 v-if 与 v-for、动态列表缺 key"
 languages = ["typescript", "javascript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "vue.lint"
+engine = "js.ast"
 check = "vue.computed-render"
 reason = "computed 写入依赖、v-if 与 v-for 混用或缺 key 会导致错误渲染与副作用"
+positive = "fixtures/YF-VUE-002/hit"
+negative = "fixtures/YF-VUE-002/pass"
 remedy = "Vue lint，使用纯计算与稳定键"
 boundary = "使用纯计算与稳定键；不向 React 项目引入 Vue 依赖"
-missing_evidence = [
-  "检查器 vue.computed-render 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

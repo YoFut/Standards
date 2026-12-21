@@ -470,16 +470,35 @@ func TestA08ReleaseAndLockAndLinks(t *testing.T) {
 		mustContains(t, "非发布说明", rep.Notice, "starter-go")
 	})
 
-	t.Run("完整预设含未实现强制项", func(t *testing.T) {
+	t.Run("完整预设与合成未实现强制项", func(t *testing.T) {
+		// 公共 backend-go 预设现已全部实现，应能正常执行。
 		dir := newGoModule(t)
-		writeFile(t, dir, "service.go", "package service\n\nfunc Serve() error { return nil }\n")
+		writeFile(t, dir, "service.go", `package service
+
+func Serve() error { return nil }
+`)
 		res := runYofut(t, dir, nil, "init", "--preset", "backend-go", "--root", dir)
 		if res.Exit != 0 {
 			t.Fatalf("init backend-go 应成功: exit=%d stdout=%s stderr=%s", res.Exit, res.Stdout, res.Stderr)
 		}
 		res = runYofut(t, dir, nil, "check", "--ci", "--frozen", "--format", "json", "--root", dir)
+		if res.Exit != 0 {
+			t.Fatalf("已实现的 backend-go 检查应成功，实际 %d stdout=%s", res.Exit, res.Stdout)
+		}
+		// 未实现强制项改用可控合成本地规则验证，不依赖公共预设保持未实现。
+		synth := newGoModule(t)
+		writeSyntheticLocalProject(t, synth, "error", "MARK_A08")
+		writeFile(t, synth, ".yofut/rules/api/EX-API-002.toml", localRuleTOML("EX-API-002", "error", "local.missing-capability", "缺失能力", "合成", "合成", "fixtures/EX-API-001/hit", "fixtures/EX-API-001/pass", []string{"fmt.Println"}))
+		writeFile(t, synth, ".yofut/profiles/demo/service.toml", `schema = 1
+name = "demo/service"
+extends = ["starter-go"]
+rules = ["EX-API-001", "EX-API-002"]
+release = false
+`)
+		updateLockOK(t, synth)
+		res = runYofut(t, synth, nil, "check", "--ci", "--frozen", "--format", "json", "--root", synth)
 		if res.Exit != 2 {
-			t.Fatalf("含未实现强制项的完整预设应返回 2，实际 %d\n%s", res.Exit, res.Stdout)
+			t.Fatalf("含合成未实现强制项应返回 2，实际 %d stdout=%s", res.Exit, res.Stdout)
 		}
 		rep := decodeReport(t, res.Stdout)
 		hasUnsupported := false
@@ -487,14 +506,14 @@ func TestA08ReleaseAndLockAndLinks(t *testing.T) {
 			if c.State == "unsupported" {
 				hasUnsupported = true
 			}
-			if c.ID == "YF-BASE-001" && c.State == "passed" {
+			if c.ID == "EX-API-002" && c.State == "passed" {
 				t.Fatal("未实现的强制项不得报告通过")
 			}
 		}
 		if !hasUnsupported {
 			t.Fatal("应包含 unsupported 覆盖状态")
 		}
-		mustContains(t, "强制项消息", failureText(rep), "强制规则尚未实现")
+		mustContains(t, "强制项消息", failureText(rep), "未登记可信执行器")
 	})
 
 	t.Run("配置降级拒绝", func(t *testing.T) {
@@ -615,9 +634,10 @@ func TestCommandsM1(t *testing.T) {
 
 	res = runYofut(t, dir, nil, "explain", "YF-BASE-001", "--root", dir)
 	if res.Exit != 0 {
-		t.Fatalf("explain planned 规则应成功: exit=%d", res.Exit)
+		t.Fatalf("explain 公共规则应成功: exit=%d", res.Exit)
 	}
-	mustContains(t, "planned 缺失证据", res.Stdout, "缺失证据")
+	mustContains(t, "explain 来源", res.Stdout, "来源: builtin")
+	mustContains(t, "explain 示例", res.Stdout, "命中示例: fixtures/YF-BASE-001/hit")
 
 	res = runYofut(t, dir, nil, "version", "--format", "json")
 	if res.Exit != 0 {
@@ -632,10 +652,10 @@ func TestCommandsM1(t *testing.T) {
 	}
 
 	res = runYofut(t, dir, nil, "baseline", "create", "--root", dir)
-	if res.Exit != 2 {
-		t.Fatalf("未实现 baseline create 应返回 2，实际 %d", res.Exit)
+	if res.Exit != 0 {
+		t.Fatalf("baseline create 应成功: exit=%d stdout=%s stderr=%s", res.Exit, res.Stdout, res.Stderr)
 	}
-	mustContains(t, "baseline 错误", res.Stdout+res.Stderr, "尚未")
+	mustContains(t, "baseline create 输出", res.Stdout, "已生成")
 
 	res = runYofut(t, dir, nil, "unknown-cmd", "--root", dir)
 	if res.Exit != 2 {

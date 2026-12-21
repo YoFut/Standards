@@ -3,14 +3,12 @@ id = "YF-VUE-001"
 title = "未批准 v-html、动态用户模板、修改 props"
 languages = ["typescript", "javascript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "vue.lint"
+engine = "js.ast"
 check = "vue.template-safety"
 reason = "v-html、动态用户模板或修改 props 会引入注入并破坏单向数据流"
+positive = "fixtures/YF-VUE-001/hit"
+negative = "fixtures/YF-VUE-001/pass"
 remedy = "Vue 模板 AST 和 eslint-plugin-vue"
 boundary = "按 Vue 模板 AST 与 eslint-plugin-vue 检查，独立夹具验证"
-missing_evidence = [
-  "检查器 vue.template-safety 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

@@ -3,14 +3,12 @@ id = "YF-RS-002"
 title = "正常输入错误经 panic!、todo!、unimplemented!、unreachable! 退出"
 languages = ["rust"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "clippy"
+engine = "rust.diag"
 check = "rust.panic-macros"
 reason = "正常输入错误经 panic 类宏退出会使设备或服务崩溃"
+positive = "fixtures/YF-RS-002/hit"
+negative = "fixtures/YF-RS-002/pass"
 remedy = "Clippy 对应限制项。返回协议错误，测试断言与唯一 panic_handler 单独处理"
 boundary = "测试断言与唯一 panic_handler 单独处理"
-missing_evidence = [
-  "检查器 rust.panic-macros 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

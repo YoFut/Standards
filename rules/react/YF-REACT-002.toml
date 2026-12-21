@@ -3,14 +3,12 @@ id = "YF-REACT-002"
 title = "未批准 dangerouslySetInnerHTML、直接修改 props/state"
 languages = ["typescript", "javascript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "react.lint"
+engine = "js.ast"
 check = "react.html-and-mutation"
 reason = "未批准的原始 HTML 与直接修改 props/state 会引入注入并破坏不可变更新"
+positive = "fixtures/YF-REACT-002/hit"
+negative = "fixtures/YF-REACT-002/pass"
 remedy = "React lint 和 AST，文本渲染与不可变更新"
 boundary = "文本渲染与不可变更新；富文本入口需批准"
-missing_evidence = [
-  "检查器 react.html-and-mutation 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

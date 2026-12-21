@@ -10,6 +10,7 @@ import (
 
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
+	"github.com/YoFut/Standards/internal/runner"
 )
 
 // TestA01RuleCatalogValidation 验证正常规则目录完整可查，坏规则与继承环返回明确错误。
@@ -21,21 +22,36 @@ func TestA01RuleCatalogValidation(t *testing.T) {
 	if len(cat.Rules) != 62 {
 		t.Fatalf("规则总数应为 62，实际 %d", len(cat.Rules))
 	}
-	implemented, planned := 0, 0
+	// 验证目录、实现注册、夹具与生成文档一致，并保留初始规则。
+	for _, required := range []string{"YF-GO-001", "YF-GO-009"} {
+		if _, ok := cat.RuleByID(required); !ok {
+			t.Fatalf("初始规则 %s 缺失", required)
+		}
+	}
 	for _, id := range cat.RuleOrder {
 		r, ok := cat.RuleByID(id)
 		if !ok || r.ID != id {
 			t.Fatalf("规则 %s 无法逐条查询", id)
 		}
-		switch r.Status {
-		case "implemented":
-			implemented++
-		case "planned":
-			planned++
+		if r.Status != "implemented" && r.Status != "partial" {
+			t.Fatalf("公共规则 %s 尚未实现: %s", id, r.Status)
+		}
+		if r.Status == "partial" && len(r.Uncovered) == 0 {
+			t.Fatalf("partial 规则 %s 必须列出未覆盖条件", id)
+		}
+		if !runner.CheckImplemented(r.Check) || !catalog.EngineImplemented(r.Engine) {
+			t.Fatalf("规则 %s 缺少可信执行器: engine=%s check=%s", id, r.Engine, r.Check)
+		}
+		for _, dir := range []string{r.Positive, r.Negative} {
+			files, ferr := cat.RuleFixtureFiles(r, dir)
+			if ferr != nil || len(files) == 0 {
+				t.Fatalf("规则 %s 夹具 %s 不可读取: %v", id, dir, ferr)
+			}
 		}
 	}
-	if implemented != 2 || planned != 60 {
-		t.Fatalf("状态统计期望 implemented=2 planned=60，实际 implemented=%d planned=%d", implemented, planned)
+	docs := cat.RenderDocs()
+	if !strings.Contains(docs, "- 规则总数：62") {
+		t.Fatal("生成文档索引总数与目录不一致")
 	}
 	root := repoRoot(t)
 

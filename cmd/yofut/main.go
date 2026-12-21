@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -23,15 +24,17 @@ var toolVersion = "0.1.0-dev"
 
 // cliOptions 保存命令行全局参数与位置参数。
 type cliOptions struct {
-	root      string
-	format    string
-	ci        bool
-	frozen    bool
-	release   bool
-	preset    string
-	update    bool
-	showHelp  bool
-	positions []string
+	root          string
+	format        string
+	ci            bool
+	frozen        bool
+	release       bool
+	preset        string
+	update        bool
+	manifest      string
+	expectVersion int
+	showHelp      bool
+	positions     []string
 }
 
 // parseArgs 解析全局参数与位置参数，允许参数出现在命令任意位置。
@@ -74,6 +77,30 @@ func parseArgs(args []string) (*cliOptions, error) {
 			opt.preset = args[i]
 		case strings.HasPrefix(a, "--preset="):
 			opt.preset = strings.TrimPrefix(a, "--preset=")
+		case a == "--manifest":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --manifest 缺少值")
+			}
+			i++
+			opt.manifest = args[i]
+		case strings.HasPrefix(a, "--manifest="):
+			opt.manifest = strings.TrimPrefix(a, "--manifest=")
+		case a == "--expect-version":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --expect-version 缺少值")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("参数 --expect-version 必须是非负整数")
+			}
+			opt.expectVersion = n
+		case strings.HasPrefix(a, "--expect-version="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--expect-version="))
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("参数 --expect-version 必须是非负整数")
+			}
+			opt.expectVersion = n
 		case strings.HasPrefix(a, "-"):
 			return nil, fmt.Errorf("未知参数 %q", a)
 		default:
@@ -138,11 +165,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "lock":
 		return cmdLock(opt, rest, stdout, stderr)
 	case "baseline":
-		if len(rest) == 0 {
-			return writeCommandError(opt.format, stdout, stderr, "baseline 需要子命令 create 或 prune", 2)
-		}
-		return writeCommandError(opt.format, stdout, stderr,
-			"baseline "+strings.Join(rest, " ")+" 尚未在当前阶段实现（计划于 M2 提供），拒绝空成功占位", 2)
+		return cmdBaseline(opt, rest, stdout, stderr)
+	case "contract":
+		return cmdContract(opt, rest, stdout, stderr)
 	default:
 		return writeCommandError(opt.format, stdout, stderr, fmt.Sprintf("未知命令 %q", cmd), 2)
 	}
@@ -175,7 +200,8 @@ func usageText() string {
   check               执行所选预设全部要求
   docs generate|check 生成或只读核验规则参考页
   lock --update       显式生成锁差异并更新锁文件
-  baseline create|prune  计划于 M2 提供
+  baseline create|prune  显式生成或收缩基线文件
+  contract verify     只读校验通用契约与黄金向量
 
 退出码: 0 成功（可含警告）；1 规则违反；2 调用、配置、锁、覆盖、工具或内部故障。
 `

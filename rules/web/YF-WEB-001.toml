@@ -3,14 +3,12 @@ id = "YF-WEB-001"
 title = "未批准的 innerHTML、outerHTML、insertAdjacentHTML、document.write 或脚本 URL"
 languages = ["typescript", "javascript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "web.ast"
+engine = "js.ast"
 check = "web.html-injection"
 reason = "直接写入 HTML 或脚本 URL 会造成跨站脚本注入"
+positive = "fixtures/YF-WEB-001/hit"
+negative = "fixtures/YF-WEB-001/pass"
 remedy = "文本插值或经审查的富文本入口"
 boundary = "文本插值与经审查的富文本入口不命中；需区分静态可信模板"
-missing_evidence = [
-  "检查器 web.html-injection 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

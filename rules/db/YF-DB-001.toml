@@ -3,14 +3,12 @@ id = "YF-DB-001"
 title = "外部输入拼接 SQL 或直接控制 Order、Table、Select、Joins、Expr"
 languages = ["go"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "gorm.types"
+engine = "go.types"
 check = "db.sql-injection"
 reason = "外部输入拼接 SQL 或直接控制 GORM 查询构造字段会造成注入与越权查询"
+positive = "fixtures/YF-DB-001/hit"
+negative = "fixtures/YF-DB-001/pass"
 remedy = "检查参数来源，值参数化、字段映射白名单。常量 SQL 与绑定值允许"
 boundary = "常量 SQL 与绑定值允许；需跟踪参数来源而非只匹配字符串"
-missing_evidence = [
-  "检查器 db.sql-injection 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

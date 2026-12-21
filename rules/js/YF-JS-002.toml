@@ -3,14 +3,12 @@ id = "YF-JS-002"
 title = "生产 debugger、宽松相等比较、隐式整数截断"
 languages = ["javascript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "oxlint"
+engine = "js.ast"
 check = "js.loose-equality"
 reason = "调试语句、宽松比较与隐式截断会产生不可预测的生产行为"
+positive = "fixtures/YF-JS-002/hit"
+negative = "fixtures/YF-JS-002/pass"
 remedy = "Oxlint，严格比较和显式范围检查。位编码模块另行验证"
 boundary = "位编码模块另行验证；按项目配置启用对应 Oxlint 规则"
-missing_evidence = [
-  "检查器 js.loose-equality 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

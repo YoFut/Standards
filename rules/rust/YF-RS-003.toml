@@ -3,14 +3,12 @@ id = "YF-RS-003"
 title = "显式指定的纯业务模块含 unsafe"
 languages = ["rust"]
 severity = "forbid"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "rustc"
+engine = "rust.diag"
 check = "rust.unsafe-module"
 reason = "显式指定的纯业务模块含 unsafe 会破坏模块级内存安全保证"
+positive = "fixtures/YF-RS-003/hit"
+negative = "fixtures/YF-RS-003/pass"
 remedy = "模块级 forbid(unsafe_code)，FFI 子模块需先隔离，不能在子模块覆盖 forbid"
 boundary = "FFI 子模块需先隔离，不能在子模块覆盖 forbid；独立 W 不被 -D warnings 意外升级"
-missing_evidence = [
-  "检查器 rust.unsafe-module 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

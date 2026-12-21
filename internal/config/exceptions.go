@@ -81,7 +81,7 @@ func LoadExceptions(root string) (*ExceptionsFile, error) {
 			return nil, fmt.Errorf("%s: exceptions[%d].file 禁止通配或越界路径", ExceptionsFileName, i)
 		}
 		for field, val := range map[string]string{
-			"symbol": e.Symbol, "fingerprint": e.Fingerprint, "owner": e.Owner,
+			"fingerprint": e.Fingerprint, "owner": e.Owner,
 			"reason": e.Reason, "approval": e.Approval, "expires": e.Expires,
 		} {
 			if strings.TrimSpace(val) == "" {
@@ -140,8 +140,8 @@ func LoadBaseline(root string) (*BaselineFile, error) {
 	}
 	for i, e := range bf.Entries {
 		if strings.TrimSpace(e.Rule) == "" || strings.TrimSpace(e.File) == "" ||
-			strings.TrimSpace(e.Symbol) == "" || strings.TrimSpace(e.Fingerprint) == "" {
-			return nil, fmt.Errorf("%s: entries[%d] 的 rule、file、symbol、fingerprint 不能为空", BaselineFileName, i)
+			strings.TrimSpace(e.Fingerprint) == "" {
+			return nil, fmt.Errorf("%s: entries[%d] 的 rule、file、fingerprint 不能为空", BaselineFileName, i)
 		}
 		if e.Count < 1 {
 			return nil, fmt.Errorf("%s: entries[%d].count 必须大于 0", BaselineFileName, i)

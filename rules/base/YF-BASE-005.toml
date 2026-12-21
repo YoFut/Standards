@@ -3,14 +3,12 @@ id = "YF-BASE-005"
 title = "直接输出已标记的令牌、私钥、密码或完整敏感对象"
 languages = ["any"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "dataflow"
+engine = "base.policy"
 check = "base.sensitive-output"
 reason = "直接输出已标记敏感数据会泄露凭据并扩散到日志与报告"
+positive = "fixtures/YF-BASE-005/hit"
+negative = "fixtures/YF-BASE-005/pass"
 remedy = "识别类型和日志参数，改用批准的脱敏字段。报告不回显原文"
 boundary = "检查器不打印环境变量和原始凭据；机密文件不进入报告"
-missing_evidence = [
-  "检查器 base.sensitive-output 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

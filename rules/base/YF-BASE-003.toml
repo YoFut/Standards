@@ -3,14 +3,12 @@ id = "YF-BASE-003"
 title = "必需检查未执行、无匹配文件、工具异常却发布"
 languages = ["any"]
 severity = "forbid"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "report.verify"
+engine = "base.policy"
 check = "base.required-checks"
 reason = "必需检查缺失、无匹配文件或工具异常时发布缺少有效证据"
+positive = "fixtures/YF-BASE-003/hit"
+negative = "fixtures/YF-BASE-003/pass"
 remedy = "逐项核验有效检查清单及报告"
 boundary = "明确区分未配置、未运行与已通过；任何尚未实现的强制检查都不得报告为通过"
-missing_evidence = [
-  "检查器 base.required-checks 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

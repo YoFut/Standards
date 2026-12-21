@@ -73,6 +73,12 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 	rep.Skipped = append(rep.Skipped, res.Skipped...)
 	rep.Tools = append(rep.Tools, res.Tools...)
 
+	kept, exHits, baseHits, evidenceFailures := config.ApplyEvidence(opt.root, pc.Cat, rep.Diagnostics)
+	rep.Diagnostics = kept
+	rep.Exceptions.Hits += exHits
+	rep.Baseline.Hits += baseHits
+	rep.Failures = append(rep.Failures, evidenceFailures...)
+
 	if mode == "lint" {
 		rep.Notice = "快速静态检查报告，不具发布资格"
 	} else if !opt.release {
@@ -88,7 +94,7 @@ func cmdCheck(opt *cliOptions, mode string, stdout, stderr io.Writer) int {
 
 	releaseEligible := false
 	if opt.release && mode == "check" {
-		releaseEligible = sel.ReleaseAllowed && len(rep.Failures) == 0
+		releaseEligible = sel.ReleaseAllowed && len(rep.Failures) == 0 && rep.Baseline.Hits == 0
 		for _, sr := range sel.Rules {
 			if sr.Rule.Status != "implemented" {
 				releaseEligible = false

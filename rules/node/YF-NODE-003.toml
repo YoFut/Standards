@@ -3,14 +3,12 @@ id = "YF-NODE-003"
 title = "发布安装未使用匹配锁文件、混用包管理器或隐式更新"
 languages = ["javascript", "typescript"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "pnpm.lock"
+engine = "js.ast"
 check = "node.lockfile-install"
 reason = "未使用匹配锁文件或混用包管理器会使安装结果不可复现"
+positive = "fixtures/YF-NODE-003/hit"
+negative = "fixtures/YF-NODE-003/pass"
 remedy = "按项目锁定版本安装，pnpm 项目 使用 pnpm install --frozen-lockfile"
 boundary = "按项目锁定版本安装；pnpm 项目 使用 pnpm install --frozen-lockfile"
-missing_evidence = [
-  "检查器 node.lockfile-install 尚未实现",
-  "缺少命中夹具与通过夹具",
-]

@@ -3,14 +3,12 @@ id = "YF-GO-003"
 title = "请求链新建 Background/TODO 丢失取消或未释放派生上下文"
 languages = ["go"]
 severity = "error"
-status = "planned"
+status = "implemented"
 scope = "production"
-engine = "go.analysis"
+engine = "go.types"
 check = "go.context"
 reason = "请求链中新建 Background/TODO 会丢失取消传播并可能泄漏派生上下文"
+positive = "fixtures/YF-GO-003/hit"
+negative = "fixtures/YF-GO-003/pass"
 remedy = "contextcheck、lostcancel 加调用检查，传递请求 ctx。独立后台任务明确生命周期"
 boundary = "独立后台任务需明确生命周期；不以字符串匹配推断上下文来源"
-missing_evidence = [
-  "检查器 go.context 尚未实现",
-  "缺少命中夹具与通过夹具",
-]
