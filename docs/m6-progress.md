@@ -97,6 +97,13 @@
 - 两仓私有规则仍为 `planned`：真实实现需在各业务仓库内维护负向测试与可信执行器，公共仓库不得硬编码私有 ID。
 - 正式发布、签名、GitHub Releases/Gitea 发布流程未执行（本任务禁止推送/发布；候选包仅本地测试产物）。
 
+## 终端交互增强（后续增量）
+
+- 新增 `internal/progress` 事件模型（Plan/Target/Engine/Diagnostic/Failure/Capability）与 `internal/console` 渲染层。
+- `runner` 通过可选 `Observer` 发出结构化事件，不改变 `Result`/覆盖/退出码语义；`check`/`lint` 文本模式串行流式输出到 stderr，最终分组报告写 stdout；JSON 模式保持单对象、无颜色、无进度。
+- 支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--max-issues N`、`--verbose`、`--quiet`、`--no-color`、`--no-progress`；doctor/verify/discover 文本输出复用同一调色板。
+- 测试：`internal/console/console_test.go`（颜色解析、分组、截断、quiet、plain/tty/verbose 事件）与 `tests/m6_ux_test.go`（JSON 纯净性、非 TTY 无色、流式行、分组/截断/quiet/非法参数）。
+
 ## 断点与下一条动作
 
 - 全部可执行阶段已完成；复验命令：`pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1`（期望 `ACCEPTANCE_OK`，退出码 0）。
