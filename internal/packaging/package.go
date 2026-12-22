@@ -85,10 +85,10 @@ func BuildLocal(root, outDir, version string) (*Result, error) {
 	defer os.RemoveAll(buildTmp)
 	winBin := filepath.Join(buildTmp, "yofut.exe")
 	linuxBin := filepath.Join(buildTmp, "yofut")
-	if err := goBuild(rootAbs, "windows", "amd64", winBin); err != nil {
+	if err := goBuild(rootAbs, "windows", "amd64", winBin, version); err != nil {
 		return nil, err
 	}
-	if err := goBuild(rootAbs, "linux", "amd64", linuxBin); err != nil {
+	if err := goBuild(rootAbs, "linux", "amd64", linuxBin, version); err != nil {
 		return nil, err
 	}
 	winBytes, err := os.ReadFile(winBin)
@@ -148,8 +148,23 @@ type archiveEntry struct {
 }
 
 // goBuild 以指定 GOOS/GOARCH 离线构建 CLI。
-func goBuild(root, goos, goarch, out string) error {
-	cmd := exec.Command("go", "build", "-trimpath", "-o", out, "./cmd/yofut")
+func goBuild(root, goos, goarch, out, version string) error {
+	args := []string{"build", "-trimpath"}
+	if version != "" {
+		invalid := false
+		for _, r := range version {
+			if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '"' || r == '\'' || r == '`' {
+				invalid = true
+				break
+			}
+		}
+		if invalid {
+			return fmt.Errorf("版本标识含非法字符: %q", version)
+		}
+		args = append(args, "-ldflags=-X=main.toolVersion="+version)
+	}
+	args = append(args, "-o", out, "./cmd/yofut")
+	cmd := exec.Command("go", args...)
 	cmd.Dir = root
 	env := os.Environ()
 	env = setEnv(env, "GOOS", goos)
