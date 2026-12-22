@@ -191,7 +191,16 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		expandedLists := map[string][]string{}
 		for k, vals := range lists {
 			for _, v := range vals {
-				expandedLists[k] = append(expandedLists[k], expandPIOValue(v, name, merged, sections, global, 0, map[string]bool{}, &info.Warnings))
+				exp := expandPIOValue(v, name, merged, sections, global, 0, map[string]bool{}, &info.Warnings)
+				switch k {
+				case "build_flags", "build_unflags":
+					// 列表变量（如 ${common.build_flags}）展开后按空白拆分为多个标志。
+					expandedLists[k] = append(expandedLists[k], splitListTokens([]string{exp})...)
+				case "platform_packages":
+					expandedLists[k] = append(expandedLists[k], splitCommaList([]string{exp})...)
+				default:
+					expandedLists[k] = append(expandedLists[k], exp)
+				}
 			}
 		}
 		lists = expandedLists

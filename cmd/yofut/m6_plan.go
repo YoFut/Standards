@@ -1176,7 +1176,16 @@ func translationUnitCount(root string, t workspace.Target, rcfg *config.Config, 
 
 // resolveRustTool 解析配置的隔离 Rust 工具链（官方版本、通道或显式批准的自定义别名）。
 func resolveRustTool(root string, t workspace.Target, req toolReq, pol compat.Policy, entry report.ResolutionEntry, cfg *config.Config) (runner.ToolSelection, report.ResolutionEntry) {
-	tc := cfg.Toolchains["rust"]
+	var tc config.ToolchainConfig
+	if cfg != nil && cfg.Toolchains != nil {
+		tc = cfg.Toolchains["rust"]
+	}
+	if tc.Channel == "" && tc.Provider == "" && tc.Path == "" {
+		// 未显式配置时尝试读取项目 rust-toolchain.toml 与 .tools 隔离目录；仍未获批准的工具不会执行。
+		if auto := runner.AutoDetectRustToolchainConfig(root, t.AbsRoot); auto != nil {
+			tc = *auto
+		}
+	}
 	disc := runner.DiscoverRustToolchain(root, t.AbsRoot, &tc)
 	var candNote []string
 	for _, c := range disc.Tools {

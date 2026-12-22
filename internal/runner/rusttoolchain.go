@@ -154,12 +154,20 @@ func DiscoverRustToolchain(workspaceRoot, projectRoot string, tc *config.Toolcha
 		if !withinRootAbs(workspaceAbs, realHome) {
 			return fail("rustup_home 链接越出工作区", false)
 		}
-		root, reason := findRustupToolchainDir(realHome, out.Spec.Channel, out.Spec.Kind)
+		root, reason := findRustupToolchainDir(realHome, out.Spec.Channel, out.Spec.Kind, workspaceAbs)
 		if reason != "" {
 			return fail(reason, false)
 		}
-		toolchainRoot = root
-		allowedRoot = realHome
+		realRoot, rerr := filepath.EvalSymlinks(root)
+		if rerr != nil {
+			return fail("Rust 工具链目录无法解析: "+root, false)
+		}
+		realRoot, _ = filepath.Abs(realRoot)
+		if !withinRootAbs(workspaceAbs, realRoot) {
+			return fail("Rust 工具链目录链接越出工作区", false)
+		}
+		toolchainRoot = realRoot
+		allowedRoot = workspaceAbs
 	default:
 		return fail("不支持的 Rust provider: "+provider, false)
 	}
@@ -407,7 +415,7 @@ func probeToolVersionWithEnv(env []string, path string, args ...string) (string,
 }
 
 // findRustupToolchainDir 在 rustup_home/toolchains 中查找匹配通道目录（不下载）。
-func findRustupToolchainDir(rustupHome, channel, kind string) (string, string) {
+func findRustupToolchainDir(rustupHome, channel, kind string, allowRoots ...string) (string, string) {
 	tcDir := filepath.Join(rustupHome, "toolchains")
 	entries, err := os.ReadDir(tcDir)
 	if err != nil {
@@ -415,7 +423,8 @@ func findRustupToolchainDir(rustupHome, channel, kind string) (string, string) {
 	}
 	var names []string
 	for _, e := range entries {
-		if e.IsDir() {
+		full := filepath.Join(tcDir, e.Name())
+		if st, serr := os.Stat(full); serr == nil && st.IsDir() {
 			names = append(names, e.Name())
 		}
 	}
@@ -456,7 +465,13 @@ func findRustupToolchainDir(rustupHome, channel, kind string) (string, string) {
 	if err != nil {
 		return "", "Rust 工具链目录无法解析: " + dir
 	}
-	if !withinRootAbs(rustupHome, real) {
+	allowed := withinRootAbs(rustupHome, real)
+	for _, root := range allowRoots {
+		if root != "" && withinRootAbs(root, real) {
+			allowed = true
+		}
+	}
+	if !allowed {
 		return "", "Rust 工具链目录链接越出 rustup_home: " + dir
 	}
 	return real, ""
@@ -484,4 +499,73 @@ func rustTargetSupported(env []string, rustcPath, toolchainRoot, target string) 
 func fileExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Mode().IsRegular()
+}
+
+// AutoDetectRustToolchainConfig 从项目 rust-toolchain.toml、.cargo/config.toml 与
+// 工作区 .tools 隔离目录推断项目本地 Rust 工具链配置；未发现时返回 nil。
+func AutoDetectRustToolchainConfig(workspaceRoot, projectRoot string) *config.ToolchainConfig {
+	workspaceAbs, err := filepath.Abs(workspaceRoot)
+	if err != nil {
+		return nil
+	}
+	var channel, target string
+	for _, dir := range []string{projectRoot, filepath.Join(projectRoot, "rust")} {
+		if channel == "" {
+			channel = readRustToolchainChannel("", dir)
+		}
+		if target == "" {
+			target = readCargoConfigTarget(filepath.Join(dir, ".cargo", "config.toml"))
+		}
+	}
+	if strings.TrimSpace(channel) == "" {
+		return nil
+	}
+	rustupAbs := filepath.Join(workspaceAbs, ".tools", "rustup")
+	cargoAbs := filepath.Join(workspaceAbs, ".tools", "cargo")
+	if st, serr := os.Stat(rustupAbs); serr != nil || !st.IsDir() {
+		return nil
+	}
+	kind := ClassifyRustChannel(channel)
+	realHome, rerr := filepath.EvalSymlinks(rustupAbs)
+	if rerr != nil || !withinRootAbs(workspaceAbs, realHome) {
+		return nil
+	}
+	if _, reason := findRustupToolchainDir(realHome, channel, kind, workspaceAbs); reason != "" {
+		return nil
+	}
+	tc := &config.ToolchainConfig{
+		Provider:    "rustup",
+		Channel:     channel,
+		Target:      target,
+		RustupHome:  ".tools/rustup",
+		AllowCustom: kind == "custom-alias",
+	}
+	if st, serr := os.Stat(cargoAbs); serr == nil && st.IsDir() {
+		tc.CargoHome = ".tools/cargo"
+	}
+	return tc
+}
+
+// readCargoConfigTarget 读取 .cargo/config.toml 中 [build] target。
+func readCargoConfigTarget(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	inBuild := false
+	for _, line := range strings.Split(string(data), "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			inBuild = strings.TrimSpace(t) == "[build]"
+			continue
+		}
+		if inBuild && strings.HasPrefix(t, "target") {
+			if idx := strings.Index(t, "="); idx > 0 {
+				v := strings.TrimSpace(t[idx+1:])
+				v = strings.Trim(v, "\"'")
+				return v
+			}
+		}
+	}
+	return ""
 }
