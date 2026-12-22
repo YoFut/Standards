@@ -288,6 +288,9 @@ func validateLockV2(l *Lock) error {
 	if l.AdaptersDigest != "" && !digestPattern.MatchString(l.AdaptersDigest) {
 		return fmt.Errorf("%s: 字段 adaptersDigest 不是合法的 sha256 摘要", LockFileName)
 	}
+	if l.EvidenceDigest != "" && !digestPattern.MatchString(l.EvidenceDigest) {
+		return fmt.Errorf("%s: 字段 evidenceDigest 不是合法的 sha256 摘要", LockFileName)
+	}
 	return nil
 }
 
@@ -401,6 +404,9 @@ func compareLockV2(lock, want *Lock) []string {
 	}
 	if lock.AdaptersDigest != want.AdaptersDigest {
 		diffs = append(diffs, fmt.Sprintf("本地适配器版本摘要漂移: 锁文件 %q，当前 %q", lock.AdaptersDigest, want.AdaptersDigest))
+	}
+	if lock.EvidenceDigest != want.EvidenceDigest {
+		diffs = append(diffs, fmt.Sprintf("facts 证据摘要漂移: 锁文件 %q，当前 %q（请显式运行 lock --update）", lock.EvidenceDigest, want.EvidenceDigest))
 	}
 	if lock.Strategy == "exact" {
 		lockTools := map[string]string{}

@@ -120,6 +120,11 @@ func ValidateProjectRoot(workspaceRoot, rel string) (string, error) {
 	return cur, nil
 }
 
+// ConfigHasToolchains 返回配置是否声明了隔离工具链。
+func (c *Config) ConfigHasToolchains() bool {
+	return c != nil && len(c.Toolchains) > 0
+}
+
 // validateConfigV2 校验 M6 多工程配置。
 func validateConfigV2(root string, cfg *Config) error {
 	if strings.TrimSpace(cfg.Workspace.Name) == "" {
@@ -194,6 +199,162 @@ func validateConfigV2(root string, cfg *Config) error {
 		// 工作区级预设与工程预设不得同时缺失。
 		if len(cfg.Workspace.Extends) == 0 && len(p.Extends) == 0 {
 			return fmt.Errorf("工程 %q 没有任何 extends 预设", p.Name)
+		}
+	}
+	if err := validateToolchains(root, cfg); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateToolchains 校验 [toolchains.*] 的声明范围、隔离目录与策略字段。
+func validateToolchains(root string, cfg *Config) error {
+	if len(cfg.Toolchains) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{"rust": true, "gcc": true, "clang": true}
+	names := make([]string, 0, len(cfg.Toolchains))
+	for name := range cfg.Toolchains {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		tc := cfg.Toolchains[name]
+		if !allowed[name] {
+			return fmt.Errorf("toolchains 引用未知工具链 %q", name)
+		}
+		if err := validateTokenField(tc.Channel, "toolchains."+name+".channel"); err != nil {
+			return err
+		}
+		if err := validateTokenField(tc.Target, "toolchains."+name+".target"); err != nil {
+			return err
+		}
+		switch name {
+		case "rust":
+			switch tc.Provider {
+			case "", "rustup", "path":
+			default:
+				return fmt.Errorf("toolchains.rust.provider 值 %q 不受支持（仅 rustup 或 path）", tc.Provider)
+			}
+			if tc.Provider == "" && tc.Channel == "" && tc.Path == "" {
+				return fmt.Errorf("toolchains.rust 需要 provider/channel 或 path")
+			}
+			if tc.Provider != "path" && strings.TrimSpace(tc.Channel) == "" && strings.TrimSpace(tc.Path) == "" {
+				return fmt.Errorf("toolchains.rust.channel 不能为空")
+			}
+			if err := validateWorkspaceRelDir(root, tc.RustupHome, "toolchains.rust.rustup_home"); err != nil {
+				return err
+			}
+			if err := validateWorkspaceRelDir(root, tc.CargoHome, "toolchains.rust.cargo_home"); err != nil {
+				return err
+			}
+			if tc.Path != "" {
+				if err := validateToolchainPath(root, tc.Path, "toolchains.rust.path"); err != nil {
+					return err
+				}
+			}
+		default:
+			if tc.Provider != "" && tc.Provider != "path" {
+				return fmt.Errorf("toolchains.%s.provider 值 %q 不受支持（仅 path）", name, tc.Provider)
+			}
+			if tc.Path == "" {
+				return fmt.Errorf("toolchains.%s 需要显式 path", name)
+			}
+			if err := validateToolchainPath(root, tc.Path, "toolchains."+name+".path"); err != nil {
+				return err
+			}
+			if tc.Channel != "" && tc.Channel != "auto" {
+				return fmt.Errorf("toolchains.%s 不接受 channel，请使用 path 与版本策略", name)
+			}
+			if tc.AllowCustom {
+				return fmt.Errorf("toolchains.%s 不接受 allow_custom", name)
+			}
+		}
+	}
+	return nil
+}
+
+// validateTokenField 限制工具链通道/目标名称为安全标识符。
+func validateTokenField(v, field string) error {
+	if v == "" {
+		return nil
+	}
+	if len(v) > 128 {
+		return fmt.Errorf("字段 %s 过长", field)
+	}
+	if strings.HasPrefix(v, "-") || strings.ContainsAny(v, "\\/ :;'\"$&|<>()[]{}*?") || strings.ContainsRune(v, '`') || strings.ContainsAny(v, "\r\n\t") {
+		return fmt.Errorf("字段 %s 值 %q 含非法字符", field, v)
+	}
+	return nil
+}
+
+// validateWorkspaceRelDir 校验项目隔离目录为工作区内安全的相对路径（允许尚不存在）。
+func validateWorkspaceRelDir(root, rel, field string) error {
+	if rel == "" {
+		return nil
+	}
+	norm, err := ValidateProjectRootSyntax(rel, field)
+	if err != nil {
+		return err
+	}
+	if norm == "." {
+		return fmt.Errorf("字段 %s 不能指向工作区根", field)
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	cur := rootAbs
+	for _, seg := range strings.Split(norm, "/") {
+		cur = filepath.Join(cur, seg)
+		info, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				break
+			}
+			return fmt.Errorf("字段 %s 无法读取: %w", field, lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("字段 %s 路径含符号链接或 junction: %s", field, seg)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("字段 %s 路径段不是目录: %s", field, seg)
+		}
+	}
+	return nil
+}
+
+// validateToolchainPath 校验显式工具链路径：相对路径位于工作区内且无链接，绝对路径仅作声明待审批。
+func validateToolchainPath(root, raw, field string) error {
+	if raw == "" || strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
+		return fmt.Errorf("字段 %s 路径非法", field)
+	}
+	if filepath.IsAbs(raw) || strings.Contains(raw, ":") {
+		return nil
+	}
+	norm := path.Clean(filepath.ToSlash(raw))
+	if norm == ".." || strings.HasPrefix(norm, "../") {
+		return fmt.Errorf("字段 %s 路径越出工作区: %q", field, raw)
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	cur := rootAbs
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("字段 %s 路径含非法段: %q", field, raw)
+		}
+		cur = filepath.Join(cur, seg)
+		info, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				break
+			}
+			return fmt.Errorf("字段 %s 无法读取: %w", field, lerr)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("字段 %s 路径含符号链接或 junction", field)
 		}
 	}
 	return nil
@@ -283,6 +444,22 @@ func ConfigDigestM6(cfg *Config) string {
 		for _, k := range rids {
 			entries[prefix+"rule/"+k] = []byte(p.Rules[k])
 		}
+	}
+	tcNames := make([]string, 0, len(cfg.Toolchains))
+	for name := range cfg.Toolchains {
+		tcNames = append(tcNames, name)
+	}
+	sort.Strings(tcNames)
+	for _, name := range tcNames {
+		tc := cfg.Toolchains[name]
+		prefix := "toolchains/" + name + "/"
+		entries[prefix+"provider"] = []byte(tc.Provider)
+		entries[prefix+"channel"] = []byte(tc.Channel)
+		entries[prefix+"target"] = []byte(tc.Target)
+		entries[prefix+"path"] = []byte(filepath.ToSlash(tc.Path))
+		entries[prefix+"rustup_home"] = []byte(tc.RustupHome)
+		entries[prefix+"cargo_home"] = []byte(tc.CargoHome)
+		entries[prefix+"allow_custom"] = []byte(fmt.Sprintf("%t", tc.AllowCustom))
 	}
 	return HashEntries(entries)
 }

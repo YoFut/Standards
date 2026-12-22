@@ -64,15 +64,29 @@ type ProjectConfig struct {
 	Rules     map[string]string `toml:"rules"`
 }
 
+// ToolchainConfig 表示工作区级隔离工具链声明（如 [toolchains.rust]）。
+//
+// 仅声明可信来源与隔离目录；不包含命令、脚本或下载地址。
+type ToolchainConfig struct {
+	Provider    string `toml:"provider"`
+	Channel     string `toml:"channel"`
+	Target      string `toml:"target"`
+	Path        string `toml:"path"`
+	RustupHome  string `toml:"rustup_home"`
+	CargoHome   string `toml:"cargo_home"`
+	AllowCustom bool   `toml:"allow_custom"`
+}
+
 // Config 表示 .yofut.toml 的完整语义（schema 1 单工程或 schema 2 多工程）。
 type Config struct {
-	Schema    int               `toml:"schema"`
-	Extends   []string          `toml:"extends"`
-	Workspace WorkspaceConfig   `toml:"workspace"`
-	Project   Project           `toml:"project"`
-	Projects  []ProjectConfig   `toml:"projects"`
-	Rules     map[string]string `toml:"rules"`
-	Policy    Policy            `toml:"policy"`
+	Schema     int                        `toml:"schema"`
+	Extends    []string                   `toml:"extends"`
+	Workspace  WorkspaceConfig            `toml:"workspace"`
+	Project    Project                    `toml:"project"`
+	Projects   []ProjectConfig            `toml:"projects"`
+	Rules      map[string]string          `toml:"rules"`
+	Policy     Policy                     `toml:"policy"`
+	Toolchains map[string]ToolchainConfig `toml:"toolchains"`
 }
 
 // IsSchema2 判断配置是否采用 M6 多工程 schema。
@@ -157,6 +171,9 @@ func validateConfigV1(cfg *Config) error {
 		if !catalog.IsSeverity(sev) {
 			return fmt.Errorf("规则 %s 的目标级别 %q 不是 forbid、error、warn、off 之一", rid, sev)
 		}
+	}
+	if len(cfg.Toolchains) > 0 {
+		return fmt.Errorf("字段 toolchains 仅支持 schema 2 多工程配置")
 	}
 	if _, err := ValidatePolicyDirSyntax(cfg.Policy.Directories, "policy.directories"); err != nil {
 		return err
