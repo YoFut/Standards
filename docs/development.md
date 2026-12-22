@@ -1,6 +1,10 @@
 # DeepSeek v4.1 flash-1214 开发任务书
 
-## 可直接发送的首轮指令
+## 选择执行范围
+
+本轮按 [M6 自主开发任务](m6-agent.md) 连续完成全部阶段，以 [M6 设计](m6.md)、[版本策略](compatibility.md)和[验收规范](m6-acceptance.md)为准，覆盖下文单轮停止条件。[M1.5 至 M5 历史指令](overnight.md)仅供回归参考。下方单阶段指令仅在用户明确限定开发范围时使用。
+
+## 单阶段指令
 
 > 先读 README.md、docs/progress.md、docs/local-policy.md、docs/interfaces.md 和 docs/acceptance.md。M0、M1 已完成。先复验现有测试，下一轮只实施本地规则加载和隔离验收 L01–L06。只使用合成夹具，禁止从相邻仓库复制规则或提交私有路径、标识和报告。不得自动启用工作区规则、执行本地脚本或上传产物。记录命令、退出码和未验项后再进入 M2。
 

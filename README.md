@@ -1,6 +1,8 @@
 # YoFut Standards
 
-本仓库定义开发机和 CI 上执行的工程规范。提供独立的 Go、Rust、C/C++、React、Vue 和 Node.js 预设，共登记 62 条公共规则（当前 60 条已实际实现，2 条部分实现并列出未覆盖条件，均由真实执行器与合成正反夹具验证）。
+M6 混合语言分析已按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs/compatibility.md)、[验收规范](docs/m6-acceptance.md)与[开发任务](docs/m6-agent.md)实现并完成 W01–W20 合成验收；本地候选包为 `0.6.0-dev`（未签名、未发布）。
+
+本仓库定义开发机和 CI 上执行的工程规范。提供独立的 Go、Rust、C/C++、React、Vue 和 Node.js 预设，共登记 62 条公共规则（60 条 implemented、2 条 partial 并列出未覆盖条件，均由真实执行器与合成正反夹具验证；basic 模式全部规则具备内置语法级证据，auto/native 按能力叠加原生增强）。
 
 | 阅读对象 | 从这里开始 |
 |---|---|
@@ -8,10 +10,13 @@
 | 固件开发者 | [C/C++、Rust、PlatformIO](docs/firmware.md) |
 | 服务与客户端开发者 | [Go、数据库、TypeScript、React、Vue 和 Node.js](docs/application.md) |
 | 私有项目维护者 | [本地规则迁移与加载契约](docs/local-policy.md) |
-| DeepSeek v4.1 flash-1214 | [开发任务书与首轮指令](docs/development.md) → [接口约定](docs/interfaces.md) → [验收矩阵](docs/acceptance.md) → [开发进度](docs/progress.md) |
+| M6 使用与交接 | [M6 规范](docs/m6.md) → [兼容矩阵](docs/compatibility-report.md) → [规则能力清单](docs/m6-capabilities.md) → [M6 进度](docs/m6-progress.md) |
+| 版本策略维护者 | [版本范围](docs/compatibility.md) → [targets.toml](compatibility/targets.toml) → 运行 `yofut compatibility matrix` |
+| DeepSeek v4.1 flash-1214 | [接口约定](docs/interfaces.md) → [验收矩阵](docs/acceptance.md) → [开发进度](docs/progress.md) |
 
 ## 当前实现状态
 
+- **M6 已完成可完成部分**：单 EXE 混合分析（`basic/auto/native` 三模式、`check PATH`、`discover`、`doctor --deep`、`--project`、`--strategy` 锁、`compatibility`）；schema 2 多工程目标归属与报告协议；版本范围/能力探测/受信任工具选择；Go parser/ast 内置分析、C/C++/Rust/JS/TS/Vue 内置词法分析、tsc/vue-tsc/Go/GCC/Cargo Clippy 原生增强；W01–W20 合成验收与两个批准业务仓库只读联调已完成。真实多版本组合（Go 1.27.x、TS 5.9/6.0/7.x、vue-tsc、PlatformIO/Xtensa、Clang）本机缺失，按未验证/阻塞记录，详见 [M6 进度](docs/m6-progress.md)。
 - **M0 已完成**：内嵌公共规则目录（`rules/`）、公共预设（`presets/`）、规则完整性校验、继承解析、`rules`、`explain`、`docs generate/check` 与自动生成的 [规则参考页](docs/rules.generated.md)。
 - **M1 已完成**：`init`、`doctor`、`lint`、`check`、`verify`、`lock --update` 与 JSON 报告；`starter-go` 仅显式选择且禁止发布，YF-GO-001/009 使用 `go/analysis` 与 `go/types` 真实包加载。
 - **M1.5 已完成**：显式 `[policy] directories` 本地规则加载，公共/私有规则与夹具物理隔离，路径/junction/链接/重叠校验与本地锁摘要扩展；L01–L06 已自动化验证。
@@ -39,28 +44,41 @@ go build -o ./yofut.exe ./cmd/yofut
 ./yofut.exe verify --root <项目目录>
 ./yofut.exe check --ci --frozen --format json --root <项目目录>
 
+# M6 混合模式与发现
+./yofut.exe discover --format json --root <工作区目录>
+./yofut.exe check --mode basic --format json --root <目录或单文件>
+./yofut.exe check --mode auto --format json --root <目录>
+./yofut.exe check --mode native --format json --root <目录>
+./yofut.exe check --project <目标名> --mode auto --format json --root <工作区目录>
+./yofut.exe doctor --deep --mode auto --format json --root <目录>
+./yofut.exe lock --update --strategy range --root <schema2 工作区>
+./yofut.exe compatibility check
+./yofut.exe compatibility matrix
+
 # 基线与只读契约验证
 ./yofut.exe baseline create --root <项目目录>
 ./yofut.exe baseline prune --root <项目目录>
 ./yofut.exe contract verify --root <项目或合成目录> --manifest <相对清单路径>
 
-# 本地候选包（仅输出到已忽略的 .tmp_overnight/dist）
-go run ./cmd/yofut-package -root . -out .tmp_overnight/dist -version 0.1.0-dev
+# 本地候选包（输出到独立目录，不覆盖旧对照包）
+go run ./cmd/yofut-package -root . -out .tmp_overnight/m6-dist -version 0.6.0-dev
 
 # 本地总验收命令（Windows PowerShell；Linux 用 scripts/accept.sh）
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1
 ```
 
-- 配置文件固定为项目根 `.yofut.toml`，锁文件为 `.yofut.lock`（JSON）；锁文件记录规则目录、预设、配置摘要与工具版本/平台摘要，漂移时返回 2，需显式 `yofut lock --update`。
+- 配置文件固定为项目根 `.yofut.toml`（schema 1 单工程或 schema 2 多工程），锁文件为 `.yofut.lock`（JSON）；schema 1 旧锁保持既有精确语义，schema 2 支持 `range`（系列策略、补丁不漂移）与 `exact`（固定版本/摘要）策略；漂移返回 2，需显式 `yofut lock --update [--strategy range|exact]`。
+- M6 混合分析与工具使用方式见 [M6 规范](docs/m6.md) 与下节命令：`basic` 纯内置零外部进程，`auto` 基础+可选批准工具，`native` 要求所选原生能力可用。
 - 工具默认离线运行，不执行被检查仓库的脚本，不写业务源码；业务项目不链接本工具。
-- 验收测试基于编译后的二进制黑盒执行：`go test ./...`（其中 `tests/` 覆盖 A01–A18、L01–L06 与全部 62 条规则正反夹具）。
+- 验收测试基于编译后的二进制黑盒执行：`go test ./...`（其中 `tests/` 覆盖 A01–A18、L01–L06、W01–W20 与全部 62 条规则正反夹具的 auto 与 basic 模式）。
+- 规则能力清单见 [docs/m6-capabilities.md](docs/m6-capabilities.md)，兼容性状态见 [docs/compatibility-report.md](docs/compatibility-report.md)，未验证与阻塞项见 [docs/m6-progress.md](docs/m6-progress.md)。
 
 ## 使用边界
 
 - 规则编号是开发输入，已逐条迁入 `rules/<类别>/<ID>.toml`。任何尚未实现的强制检查都不会报告为通过。
 - 本仓库只分发主机工具、配置和测试数据。业务项目不链接检查器，不向浏览器分发检查器。编译选项改变、业务修复和运行时防护须单独评估体积与性能。
 - 项目专用规则归各业务仓库维护。本地加载器待实现。工具不依赖绝对目录、模型、Skill 或聊天记录。
-- 规范版本为草案 0.1，工具当前版本 `0.1.0-dev`；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
+- 规范版本为草案 0.1，当前候选包版本 `0.6.0-dev`（未签名本地测试产物）；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
 
 **交接方式**　将本仓库作为工作目录，把开发任务书开头的指令交给开发模型。每个阶段都要求提交可复现的测试证据。
 

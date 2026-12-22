@@ -1,5 +1,7 @@
 # 开发接口约定
 
+M6 新增的模式、工具探测、锁与报告契约已实现，规范见[混合分析设计](m6.md)，进度与未验证项见[m6-progress.md](m6-progress.md)；下文保留既有接口基线并补充 M6 实际契约。
+
 ## 文件和信任边界
 
 - rules/<类别>/<ID>.toml 为迁移后的规则源。presets/*.toml 组合规则，业务仓库的专用预设按[本地加载契约](local-policy.md)解析，公共发布不内嵌。配置仅引用内置检查器 ID，不能定义 shell 命令。插件、工具和批准摘要来自受保护版本，不从 PR 加载可执行插件。
@@ -55,6 +57,15 @@ exclude = ["vendor/**"]
 ~~~
 
 ** 匹配零到多级目录，根目录 main.go 必须命中。规则覆盖表只调级别，不替换检查器。冻结模式下配置变动先报漂移，显式重新生成锁后再运行。例外和基线的语义按 policy.md，文件名为 .yofut.exceptions.toml 与 .yofut.baseline.json；`baseline create/prune` 已实现，普通 check 只读应用基线并按指纹出现次数匹配，禁止基线化 forbid/tool 故障。`[policy] directories` 本地加载器按 local-policy.md 已实现。
+
+## M6 多工程配置与报告（已实现）
+
+- 配置 `schema = 2`：`[workspace] name/extends` 与 `[[projects]] name/root/kind/extends/include/exclude/[projects.toolchain]/[projects.rules]`；相对 root 不得越出工作区，拒绝盘符/UNC/`..`/符号链接/junction；未声明 toolchain 的工具按 `auto`。
+- 锁：schema 1 旧锁保持既有精确语义与字段；schema 2 锁增加 `strategy`（`range` 规范化为系列策略摘要，补丁变化不改锁；`exact` 固定工具版本与平台摘要）、`targets`（名称/路径/类型/预设/范围/规范化 toolchain/策略摘要）、`toolPolicies`、`capabilitiesDigest`；`lock --update --strategy range|exact` 显式写入或迁移，差异输出包含 schema 变化；`--release --frozen` 仅允许精确锁或旧 schema 1 锁。
+- 分析模式：`--mode basic|auto|native`（`check` 默认 `auto`，`lint` 默认 `basic`）；`basic` 零外部进程/零网络/零业务写入且不探测工具；`auto` 先基础后可选批准原生增强（缺失可选项单列，不伪造通过）；`native` 强制所选规则需要的原生能力，已启动工具失败保留基础结果并返回 2。
+- 位置参数：`check PATH` 或 `check --root PATH` 二者互斥；PATH 为目录时按工作区/项目发现，为文件时仅扫描该文件且不扩大配置作用域；`--project NAME` 仅检查指定目标，不允许与 `--release` 组合；`--timeout <秒>` 为单目标执行超时。
+- 报告 JSON 保留 `schema=1`、`mode`、`coverage/diagnostics/failures/skipped/tools/lockDigest/notice` 等旧字段，新增 `analysisMode`、`projects`、`targets`、`resolution`、`capabilities`、`evidence`；失败与覆盖带稳定原因码（`parse_error`、`no_matching_files`、`unsupported_rule`、`tool_not_installed`、`version_conflict`、`tool_crashed`、`tool_timeout`、`coverage_missing`、`config_error`、`lock_drift` 等）；证据区分 `builtin`（语法级）与 `native`（编译/类型级）。
+- 命令新增：`discover`（只读声明性发现，输出目标/归属/判据/冲突）、`doctor --deep`（共享执行计划、Go 最小加载与工具诊断协议）、`compatibility matrix|check`（矩阵生成/校验，不联网）。
 
 ## CLI
 
