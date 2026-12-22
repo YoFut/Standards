@@ -163,7 +163,16 @@ func opCallArgument(step Step, files []string, ctx Context) stepResult {
 		for _, f := range src {
 			rt := receiverTypes(f, receiver)
 			for _, call := range f.Calls() {
-				if !memberSet[call.Callee] {
+				memberOK := memberSet[call.Callee]
+				if !memberOK {
+					for _, m := range members {
+						if matchQualified(m, call.Name) || matchQualified(m, call.Callee) {
+							memberOK = true
+							break
+						}
+					}
+				}
+				if !memberOK {
 					continue
 				}
 				if receiver != "" {
@@ -1058,6 +1067,26 @@ func readGoModule(root string) string {
 	return ""
 }
 
+func goPackageImportPath(root, relFile string) string {
+	mod := readGoModule(root)
+	dir := pathDirClean(relFile)
+	if mod == "" {
+		return dir
+	}
+	if dir == "" || dir == "." {
+		return mod
+	}
+	return mod + "/" + dir
+}
+
+func pathDirClean(rel string) string {
+	idx := strings.LastIndex(rel, "/")
+	if idx < 0 {
+		return "."
+	}
+	return rel[:idx]
+}
+
 func matchGlobSuffix(pattern, value string) bool {
 	if matchGlob(pattern, value) {
 		return true
@@ -1154,7 +1183,7 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 				// 属性入口（如 IRAM_ATTR）或符号名
 				found := idx.MatchFuncName(r)
 				if len(found) == 0 {
-					found = matchAttributeRoots(src, r)
+					found = matchAttributeRootIndices(idx, r)
 				}
 				rootFns = append(rootFns, found...)
 			}
@@ -1184,12 +1213,16 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 		}
 		var reachCalls []Call
 		var reachFuncs []int
+		var reachFuncMeta []struct{ pkg, file, name string }
 		unknown := []string{}
 		for len(queue) > 0 {
 			n := queue[0]
 			queue = queue[1:]
 			reachFuncs = append(reachFuncs, n)
 			fn := idx.Funcs[n]
+			reachFuncMeta = append(reachFuncMeta, struct{ pkg, file, name string }{
+				pkg: goPackageImportPath(ctx.Root, fn.File.Rel), file: fn.File.Rel, name: fn.Qualified,
+			})
 			for _, call := range fn.Calls {
 				reachCalls = append(reachCalls, call)
 				// 解析本地目标
@@ -1225,6 +1258,19 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 			}
 			for _, call := range reachCalls {
 				if len(matchPatternList(patSet, call.Name)) > 0 {
+					cnt++
+				}
+			}
+			// 包/文件路径型计数（如 */internal/devlab*）按可达节点统计。
+			for _, meta := range reachFuncMeta {
+				matched := false
+				for _, p := range patSet {
+					if strings.Contains(p, "/") && (matchGlobSuffix(p, meta.pkg) || matchGlob(p, meta.file) || strings.Contains(meta.pkg, strings.Trim(p, "*/"))) {
+						matched = true
+						break
+					}
+				}
+				if matched {
 					cnt++
 				}
 			}
@@ -1303,19 +1349,21 @@ func isLocalCallable(fn FuncNode, name string) bool {
 	return false
 }
 
-func matchAttributeRoots(src []*SourceFile, attr string) []int {
+func matchAttributeRootIndices(idx *FuncIndex, attr string) []int {
 	var out []int
-	for _, f := range src {
-		for _, fn := range f.Functions() {
-			for k := fn.Start; k >= 0 && k >= fn.Start-12; k-- {
-				if k < len(f.Tokens) && f.Tokens[k].Text == attr {
-					out = append(out, -1) // 占位，由上层索引重建
-					break
-				}
+	for i, fn := range idx.Funcs {
+		toks := fn.File.Tokens
+		for k := fn.Start - 1; k >= 0 && k >= fn.Start-16; k-- {
+			if k < len(toks) && toks[k].Text == attr {
+				out = append(out, i)
+				break
+			}
+			if toks[k].Text == ";" || toks[k].Text == "}" {
+				break
 			}
 		}
 	}
-	return nil
+	return out
 }
 
 func countRecursiveComponents(idx *FuncIndex, reach []int) int {
@@ -1510,13 +1558,33 @@ func computeTaint(f *SourceFile, sourcePatterns []string) map[string]bool {
 				}
 				rhs = append(rhs, toks[k])
 			}
-			for _, rt := range rhs {
+			rhsTainted := false
+			for ri, rt := range rhs {
 				if rt.Kind == 'I' && (taint[rt.Text] || matchSourcePattern(sourcePatterns, rt.Text)) {
-					if matchSourcePattern(sourcePatterns, name) || name != "_" {
-						taint[name] = true
-					}
+					rhsTainted = true
 					break
 				}
+				if rt.Kind == 'I' {
+					// 源调用表达式链：localStorage.getItem(...)
+					chain := rt.Text
+					rj := ri
+					for rj+2 < len(rhs) && rhs[rj+1].Text == "." && rhs[rj+2].Kind == 'I' {
+						chain += "." + rhs[rj+2].Text
+						rj += 2
+					}
+					for _, p := range sourcePatterns {
+						if p == chain || matchQualified(p, chain) {
+							rhsTainted = true
+							break
+						}
+					}
+					if rhsTainted {
+						break
+					}
+				}
+			}
+			if rhsTainted && (matchSourcePattern(sourcePatterns, name) || name != "_") {
+				taint[name] = true
 			}
 		}
 	}
@@ -1890,32 +1958,38 @@ func opFlowGuard(step Step, files []string, ctx Context) stepResult {
 		return res
 	}
 	violations := 0
+	sinkCount := 0
 	firstPath, firstLine, firstCol := "", 0, 0
 	guardDefined := len(guards) > 0
 	for _, f := range src {
 		taint := computeTaint(f, sources)
-		for _, fn := range f.Functions() {
-			for _, call := range fn.Calls {
-				if len(matchPatternList(sinks, call.Name)) == 0 {
-					continue
-				}
-				if !exprTaintedTokens(call.Args, taint, sources) {
-					continue
-				}
-				ok := guardDefined && guardSatisfied(f, fn, call, guards)
-				if !ok {
-					violations++
-					res.ExtraDiags = append(res.ExtraDiags, ExtraDiag{Path: f.Rel, Line: call.Line, Column: call.Col, Symbol: call.Name, Message: step.Op})
-					if firstPath == "" {
-						firstPath, firstLine, firstCol = f.Rel, call.Line, call.Col
-					}
+		seenCall := map[string]bool{}
+		for _, call := range f.Calls() {
+			if len(matchPatternList(sinks, call.Name)) == 0 {
+				continue
+			}
+			if !exprTaintedTokens(call.Args, taint, sources) {
+				continue
+			}
+			key := fmt.Sprintf("%d|%d|%s", call.Line, call.Col, call.Name)
+			if seenCall[key] {
+				continue
+			}
+			seenCall[key] = true
+			sinkCount++
+			ok := guardDefined && guardSatisfiedTokens(f.Tokens, guards)
+			if !ok {
+				violations++
+				res.ExtraDiags = append(res.ExtraDiags, ExtraDiag{Path: f.Rel, Line: call.Line, Column: call.Col, Symbol: call.Name, Message: step.Op})
+				if firstPath == "" {
+					firstPath, firstLine, firstCol = f.Rel, call.Line, call.Col
 				}
 			}
 		}
 	}
 	if len(step.Cases) == 0 {
-		if violations == 0 && len(src) > 0 && !flowGuardProvable(src, guards) {
-			res.fail("guard_unproven", "", "无法证明守卫条件在所有路径成立")
+		if sinkCount == 0 {
+			res.fail("guard_unproven", "", "未找到可分析的数据流路径，无法证明守卫条件成立")
 		}
 		return res
 	}
@@ -1950,8 +2024,12 @@ func flowGuardProvable(src []*SourceFile, guards []string) bool {
 	return true
 }
 
-func guardSatisfied(f *SourceFile, fn FuncNode, call Call, guards []string) bool {
-	bodyText := tokensText(fn.Body)
+func guardSatisfiedTokens(toks []Token, guards []string) bool {
+	bodyText := tokensText(toks)
+	return guardChecks(bodyText, guards)
+}
+
+func guardChecks(bodyText string, guards []string) bool {
 	for _, g := range guards {
 		switch {
 		case strings.HasPrefix(g, "range:"):
@@ -2116,20 +2194,41 @@ func fieldAssignAt(toks []Token, i int) (string, int, bool) {
 }
 
 func rhsFieldSwapped(lhsField, rhsField string, pairs map[string]any) bool {
+	lhs := normalizeFieldName(lhsField)
+	rhs := normalizeFieldName(rhsField)
+	if lhs == "" || rhs == "" || lhs == rhs {
+		return false
+	}
+	// 将每个映射项归组：target 键 a 与源键 b 视为同一组。
+	type group struct{ names map[string]bool }
+	var groups []group
 	for a, b := range pairs {
-		bs, _ := b.(string)
-		if a == b {
-			continue
+		g := group{names: map[string]bool{normalizeFieldName(a): true}}
+		if bs, ok := b.(string); ok {
+			g.names[normalizeFieldName(bs)] = true
 		}
-		// lhs 对应 a 字段（a 或 b 在 JSON 形式），RHS 引用了另一个字段
-		if lhsField == a && (rhsField == bs || rhsField == b) && rhsField != lhsField {
-			return true
+		groups = append(groups, g)
+	}
+	lhsGroup, rhsGroup := -1, -1
+	for i, g := range groups {
+		if g.names[lhs] {
+			lhsGroup = i
 		}
-		if lhsField == bs && rhsField == a && rhsField != lhsField {
-			return true
+		if g.names[rhs] {
+			rhsGroup = i
 		}
 	}
+	if lhsGroup >= 0 && rhsGroup >= 0 && lhsGroup != rhsGroup {
+		return true
+	}
 	return false
+}
+
+func normalizeFieldName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", "")
+	s = strings.ReplaceAll(s, "-", "")
+	return s
 }
 
 func opABISignature(step Step, files []string, ctx Context) stepResult {
@@ -2348,8 +2447,20 @@ func countABIMatches(sig []Token, patterns []string, enums map[string]bool) int 
 		return false
 	}
 	text := tokensText(sig)
-	for i, t := range sig {
+	unwindCounted := false
+	for i := 0; i < len(sig); i++ {
+		t := sig[i]
 		if t.Kind == 'I' {
+			if i > 0 && (sig[i-1].Text == "::" || sig[i-1].Text == ".") {
+				continue
+			}
+			// 收集限定类型名
+			name := t.Text
+			j := i
+			for j+2 < len(sig) && (sig[j+1].Text == "::" || sig[j+1].Text == ".") && sig[j+2].Kind == 'I' {
+				name += "::" + sig[j+2].Text
+				j += 2
+			}
 			if enums[t.Text] && has("default-enum") {
 				count++
 				continue
@@ -2362,25 +2473,23 @@ func countABIMatches(sig []Token, patterns []string, enums map[string]bool) int 
 				if p == "default-enum" || p == "bool" || p == "reference" || p == "C-unwind" || p == "throw" {
 					continue
 				}
-				if matchQualified(p, t.Text) {
+				if matchQualified(p, name) || (j == i && matchQualified(p, t.Text)) {
 					count++
 					break
 				}
 			}
 		}
 		if t.Text == "&" && has("reference") {
-			// 排除取地址运算符：参数声明中的 & 视为引用
 			if i > 0 && (sig[i-1].Kind == 'I' || sig[i-1].Text == ">") {
 				count++
 			}
 		}
-		if (has("C-unwind") && strings.Contains(text, "C-unwind")) || (has("throw") && t.Text == "throw") {
-			if has("throw") && t.Text == "throw" {
-				count++
-			} else if has("C-unwind") && strings.Contains(text, "C-unwind") {
-				count++
-				patterns = removeString(patterns, "C-unwind")
-			}
+		if has("throw") && t.Text == "throw" {
+			count++
+		}
+		if has("C-unwind") && !unwindCounted && strings.Contains(text, "C-unwind") {
+			count++
+			unwindCounted = true
 		}
 	}
 	return count
