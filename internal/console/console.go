@@ -428,6 +428,14 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		p.Red("error"), rep.Summary.Error,
 		p.Yellow("warn"), rep.Summary.Warn,
 		p.Red("failures"), rep.Summary.Failures))
+	if rep.Summary.Violations > 0 || rep.Summary.Planned > 0 || rep.Summary.Partial > 0 || rep.Summary.NotRun > 0 || rep.Summary.ExecutionFailed > 0 {
+		b.WriteString(fmt.Sprintf("%s %d · %s %d · %s %d · %s %d · %s %d\n",
+			p.Red("违规"), rep.Summary.Violations,
+			p.Yellow("planned"), rep.Summary.Planned,
+			p.Yellow("partial"), rep.Summary.Partial,
+			p.Dim("未执行"), rep.Summary.NotRun,
+			p.Red("执行失败"), rep.Summary.ExecutionFailed))
+	}
 	if rep.LockDigest != "" && !r.opts.Quiet {
 		for _, line := range WrapText("锁摘要: "+rep.LockDigest, width, "  ") {
 			b.WriteString(p.Dim(line) + "\n")
@@ -449,6 +457,30 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		}
 		for _, line := range WrapText("目标: "+strings.Join(parts, "；"), width, "  ") {
 			b.WriteString(p.Dim(line) + "\n")
+		}
+	}
+
+	// 工程生态与隔离工具链树。
+	if len(rep.Observations) > 0 && !r.opts.Quiet {
+		renderObservationTree(&b, p, rep, width)
+	}
+	// 聚合工具链警告：同一工具/原因仅输出一次。
+	if len(rep.Warnings) > 0 && !r.opts.Quiet {
+		for _, w := range rep.Warnings {
+			b.WriteString("\n" + p.Yellow("⚠ "+w.Engine) + "\n")
+			for _, line := range WrapText(w.Title, width-2, "  ") {
+				b.WriteString("  " + p.Yellow(line) + "\n")
+			}
+			if w.Impact != "" {
+				for _, line := range WrapText(w.Impact, width-2, "  ") {
+					b.WriteString("  " + p.Dim(line) + "\n")
+				}
+			}
+			if r.opts.Verbose && w.Detail != "" {
+				for _, line := range WrapText(w.Detail, width-2, "  ") {
+					b.WriteString("  " + p.Dim(line) + "\n")
+				}
+			}
 		}
 	}
 
@@ -544,7 +576,11 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 				}
 			default:
 				first := g.items[0]
-				headPlain := fmt.Sprintf("%s %s × %d [%s] %s", icon, g.label, len(g.items), strings.ToUpper(g.severity), first.Message)
+				hint := ""
+				if len(g.items) > 1 {
+					hint = "（展开: --verbose 或 --max-issues 0）"
+				}
+				headPlain := fmt.Sprintf("%s %s × %d [%s] %s%s", icon, g.label, len(g.items), strings.ToUpper(g.severity), first.Message, hint)
 				for _, line := range WrapText(headPlain, width-2, "  ") {
 					b.WriteString("  " + p.Severity(g.severity, line) + "\n")
 				}
@@ -582,6 +618,7 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 
 	// 能力与覆盖概要。
 	var missingCaps []string
+	seenCap := map[string]bool{}
 	for _, c := range rep.Capabilities {
 		if c.Available {
 			continue
@@ -594,6 +631,14 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		if c.Target != "" {
 			line = c.Target + " " + line
 		}
+		if toolWarningCovers(rep, c.Tool) || degradedCovers(rep, c.Target, c.Tool) {
+			continue
+		}
+		key := c.Target + "|" + c.Tool + "|" + tag + "|" + c.Reason
+		if seenCap[key] {
+			continue
+		}
+		seenCap[key] = true
 		missingCaps = append(missingCaps, line)
 	}
 	if len(missingCaps) > 0 && !r.opts.Quiet {
@@ -639,6 +684,51 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 			sort.Strings(nonPassed)
 			for _, line := range WrapText(strings.Join(nonPassed, "；"), width-2, "  ") {
 				b.WriteString("  " + p.Dim(line) + "\n")
+			}
+		}
+	}
+	if len(rep.Degraded) > 0 && !r.opts.Quiet {
+		seen := map[string]bool{}
+		var lines []string
+		for _, d := range rep.Degraded {
+			if toolWarningCovers(rep, d.Tool) {
+				continue
+			}
+			key := d.Target + "|" + d.Tool + "|" + d.Reason
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			loc := d.Target
+			if d.Project != "" && d.Target == "" {
+				loc = d.Project
+			}
+			lines = append(lines, fmt.Sprintf("%s %s 降级为基础分析：%s", loc, d.Tool, d.Reason))
+		}
+		b.WriteString("\n" + p.Yellow("降级提示") + "\n")
+		for _, line := range lines {
+			for _, w := range WrapText("⚠ "+line, width-2, "  ") {
+				b.WriteString("  " + p.Yellow(w) + "\n")
+			}
+		}
+	}
+	if len(rep.Executions) > 0 && (r.opts.Verbose || !r.opts.Quiet) {
+		b.WriteString("\n" + p.Bold("执行证据") + "\n")
+		for _, e := range rep.Executions {
+			label := e.Tool
+			if e.Target != "" {
+				label = e.Target + " " + e.Tool
+			}
+			line := fmt.Sprintf("%s/%s 请求=%s 实际=%s 版本=%s 文件=%d 退出=%d 解析=%s 有效诊断=%d",
+				label, e.Operation, e.RequestedMode, e.ActualMode, e.ToolVersion, e.Files, e.ExitCode, e.ParseStatus, e.ValidDiagnostics)
+			if e.FailureCode != "" {
+				line += " 故障码=" + e.FailureCode
+			}
+			if r.opts.Verbose {
+				line += fmt.Sprintf(" 摘要=%s 入口=%s 开始=%s 结束=%s", e.ToolDigest, e.Entry, e.StartedAt, e.FinishedAt)
+			}
+			for _, w := range WrapText(line, width-2, "  ") {
+				b.WriteString("  " + p.Dim(w) + "\n")
 			}
 		}
 	}
@@ -794,4 +884,156 @@ func wrapWithPrefix(prefixPlain, prefixColored, text string, width int, indent s
 		}
 	}
 	return out
+}
+
+// toolWarningCovers 判断某工具是否已有聚合警告，避免能力/降级提示重复输出。
+func toolWarningCovers(rep *report.Report, tool string) bool {
+	for _, w := range rep.Warnings {
+		if w.Tool == tool {
+			return true
+		}
+		if w.Engine == "gcc.syntax" && (tool == "gcc" || strings.Contains(tool, "gcc")) {
+			return true
+		}
+		if w.Engine == "rust.clippy" && (tool == "clippy" || tool == "cargo" || tool == "rustc") {
+			return true
+		}
+	}
+	return false
+}
+
+// renderObservationTree 渲染按工程分组的 PlatformIO/Rust 环境树。
+func renderObservationTree(b *strings.Builder, p Palette, rep *report.Report, width int) {
+	// 按工程分组，保持稳定顺序。
+	projects := map[string][]report.ToolchainObservation{}
+	var order []string
+	for _, o := range rep.Observations {
+		name := o.Project
+		if name == "" {
+			name = o.Target
+		}
+		if _, ok := projects[name]; !ok {
+			order = append(order, name)
+		}
+		projects[name] = append(projects[name], o)
+	}
+	sort.Strings(order)
+	for _, proj := range order {
+		obs := projects[proj]
+		b.WriteString("\n" + p.Bold(proj) + "\n")
+		// 按生态分组。
+		byEco := map[string][]report.ToolchainObservation{}
+		var ecos []string
+		for _, o := range obs {
+			if _, ok := byEco[o.Ecosystem]; !ok {
+				ecos = append(ecos, o.Ecosystem)
+			}
+			byEco[o.Ecosystem] = append(byEco[o.Ecosystem], o)
+		}
+		sort.SliceStable(ecos, func(i, j int) bool {
+			rank := func(e string) int {
+				switch e {
+				case "platformio":
+					return 0
+				case "rust":
+					return 1
+				default:
+					return 2
+				}
+			}
+			return rank(ecos[i]) < rank(ecos[j])
+		})
+		for ei, eco := range ecos {
+			branch := "├─"
+			if ei == len(ecos)-1 {
+				branch = "└─"
+			}
+			title := eco
+			if eco == "platformio" {
+				title = "PlatformIO"
+			} else if eco == "rust" {
+				title = "Rust"
+			}
+			b.WriteString("  " + p.Cyan(branch) + " " + p.Bold(title) + "\n")
+			items := byEco[eco]
+			var rows [][2]string
+			switch eco {
+			case "platformio":
+				seenEnv := map[string]bool{}
+				for _, o := range items {
+					if o.Environment != "" && !seenEnv[o.Environment] {
+						seenEnv[o.Environment] = true
+						rows = append(rows, [2]string{"Environment", o.Environment})
+					}
+					if o.MCU != "" {
+						rows = append(rows, [2]string{"MCU", o.MCU})
+					}
+					if o.Architecture != "" {
+						rows = append(rows, [2]string{"Architecture", o.Architecture})
+					}
+					if o.Toolchain != "" {
+						rows = append(rows, [2]string{"Toolchain", o.Toolchain})
+					}
+				}
+			case "rust":
+				for _, o := range items {
+					if o.Channel != "" {
+						rows = append(rows, [2]string{"Channel", o.Channel})
+					}
+					if o.RustTarget != "" {
+						rows = append(rows, [2]string{"Target", o.RustTarget})
+					}
+					if o.Provider != "" {
+						rows = append(rows, [2]string{"Provider", o.Provider})
+					}
+				}
+			default:
+				for _, o := range items {
+					rows = append(rows, [2]string{"Target", o.Target})
+				}
+			}
+			rows = uniqueRows(rows)
+			for ri, row := range rows {
+				pb := "│  ├─"
+				if ri == len(rows)-1 {
+					pb = "│  └─"
+				}
+				if ei == len(ecos)-1 {
+					if ri == len(rows)-1 {
+						pb = "   └─"
+					} else {
+						pb = "   ├─"
+					}
+				}
+				plain := fmt.Sprintf("%s %-12s %s", pb, row[0], row[1])
+				for _, line := range WrapText(plain, width-2, "     ") {
+					b.WriteString("  " + p.Dim(line) + "\n")
+				}
+			}
+		}
+	}
+}
+
+func uniqueRows(rows [][2]string) [][2]string {
+	seen := map[string]bool{}
+	var out [][2]string
+	for _, r := range rows {
+		key := r[0] + "|" + r[1]
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, r)
+	}
+	return out
+}
+
+// degradedCovers 判断能力提示是否已由降级提示表达，避免同一原因重复展示。
+func degradedCovers(rep *report.Report, target, tool string) bool {
+	for _, d := range rep.Degraded {
+		if d.Target == target && d.Tool == tool {
+			return true
+		}
+	}
+	return false
 }

@@ -31,6 +31,7 @@ type Coverage struct {
 	Evidence   string `json:"evidence,omitempty"`
 	Source     string `json:"source,omitempty"`
 	ReasonCode string `json:"reasonCode,omitempty"`
+	Category   string `json:"category,omitempty"`
 }
 
 // Diagnostic 表示一条规则违规诊断，位置从 1 开始，列为 UTF-8 字节位置。
@@ -51,10 +52,15 @@ type Diagnostic struct {
 
 // Summary 表示诊断与故障计数。
 type Summary struct {
-	Forbid   int `json:"forbid"`
-	Error    int `json:"error"`
-	Warn     int `json:"warn"`
-	Failures int `json:"failures"`
+	Forbid          int `json:"forbid"`
+	Error           int `json:"error"`
+	Warn            int `json:"warn"`
+	Failures        int `json:"failures"`
+	Violations      int `json:"violations"`
+	Planned         int `json:"planned"`
+	Partial         int `json:"partial"`
+	NotRun          int `json:"notRun"`
+	ExecutionFailed int `json:"executionFailed"`
 }
 
 // Tool 表示报告记录的检查工具版本与摘要。
@@ -111,6 +117,7 @@ type ResolutionEntry struct {
 	Status      string   `json:"status"`
 	Reason      string   `json:"reason,omitempty"`
 	Rejections  []string `json:"rejections,omitempty"`
+	Candidates  []string `json:"candidates,omitempty"`
 }
 
 // Capability 表示目标所需能力的探测结果。
@@ -151,28 +158,97 @@ type Counters struct {
 	Hits int `json:"hits"`
 }
 
+// Execution 记录一次外部工具执行的可审计证据（不包含原始输出）。
+type Execution struct {
+	Project          string `json:"project,omitempty"`
+	Target           string `json:"target,omitempty"`
+	Tool             string `json:"tool"`
+	Operation        string `json:"operation"`
+	RequestedMode    string `json:"requestedMode,omitempty"`
+	ActualMode       string `json:"actualMode,omitempty"`
+	ToolVersion      string `json:"toolVersion,omitempty"`
+	ToolDigest       string `json:"toolDigest,omitempty"`
+	Runtime          string `json:"runtime,omitempty"`
+	RuntimeDigest    string `json:"runtimeDigest,omitempty"`
+	Entry            string `json:"entry,omitempty"`
+	Source           string `json:"source,omitempty"`
+	ToolchainTarget  string `json:"toolchainTarget,omitempty"`
+	Files            int    `json:"files"`
+	StartedAt        string `json:"startedAt,omitempty"`
+	FinishedAt       string `json:"finishedAt,omitempty"`
+	DurationMs       int64  `json:"durationMs,omitempty"`
+	ExitCode         int    `json:"exitCode"`
+	ParseStatus      string `json:"parseStatus"`
+	ValidDiagnostics int    `json:"validDiagnostics"`
+	FailureCode      string `json:"failureCode,omitempty"`
+	Reason           string `json:"reason,omitempty"`
+}
+
+// ToolchainObservation 表示工程生态与工具链解析摘要（用于终端树与 JSON）。
+type ToolchainObservation struct {
+	Project      string   `json:"project,omitempty"`
+	Target       string   `json:"target,omitempty"`
+	Ecosystem    string   `json:"ecosystem"`
+	Environment  string   `json:"environment,omitempty"`
+	MCU          string   `json:"mcu,omitempty"`
+	Architecture string   `json:"architecture,omitempty"`
+	Toolchain    string   `json:"toolchain,omitempty"`
+	Compiler     string   `json:"compiler,omitempty"`
+	Channel      string   `json:"channel,omitempty"`
+	RustTarget   string   `json:"rustTarget,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+	Kind         string   `json:"kind,omitempty"`
+	Approved     bool     `json:"approved"`
+	Active       bool     `json:"active,omitempty"`
+	Edges        []string `json:"edges,omitempty"`
+}
+
+// ToolWarning 表示聚合后的工具链提示（同一工具/原因只输出一次）。
+type ToolWarning struct {
+	Project string `json:"project,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Engine  string `json:"engine"`
+	Tool    string `json:"tool,omitempty"`
+	Title   string `json:"title"`
+	Detail  string `json:"detail,omitempty"`
+	Impact  string `json:"impact,omitempty"`
+	Count   int    `json:"count,omitempty"`
+}
+
+// Degraded 表示 auto 模式因可选增强缺失而保留基础结果并降级的记录。
+type Degraded struct {
+	Project string `json:"project,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Tool    string `json:"tool"`
+	Reason  string `json:"reason"`
+}
+
 // Report 表示 yofut check/lint 的单个 JSON/文本报告。
 type Report struct {
-	Schema          int               `json:"schema"`
-	Mode            string            `json:"mode"`
-	AnalysisMode    string            `json:"analysisMode,omitempty"`
-	ReleaseEligible bool              `json:"releaseEligible"`
-	ExitCode        int               `json:"exitCode"`
-	Coverage        []Coverage        `json:"coverage"`
-	Diagnostics     []Diagnostic      `json:"diagnostics"`
-	Summary         Summary           `json:"summary"`
-	Tools           []Tool            `json:"tools"`
-	LockDigest      string            `json:"lockDigest,omitempty"`
-	Failures        []Failure         `json:"failures"`
-	Skipped         []Skipped         `json:"skipped"`
-	Exceptions      Counters          `json:"exceptions"`
-	Baseline        Counters          `json:"baseline"`
-	Projects        []ProjectSummary  `json:"projects,omitempty"`
-	Targets         []TargetSummary   `json:"targets,omitempty"`
-	Resolution      []ResolutionEntry `json:"resolution,omitempty"`
-	Capabilities    []Capability      `json:"capabilities,omitempty"`
-	Evidence        []Evidence        `json:"evidence,omitempty"`
-	Notice          string            `json:"notice,omitempty"`
+	Schema          int                    `json:"schema"`
+	Mode            string                 `json:"mode"`
+	AnalysisMode    string                 `json:"analysisMode,omitempty"`
+	ReleaseEligible bool                   `json:"releaseEligible"`
+	ExitCode        int                    `json:"exitCode"`
+	Coverage        []Coverage             `json:"coverage"`
+	Diagnostics     []Diagnostic           `json:"diagnostics"`
+	Summary         Summary                `json:"summary"`
+	Tools           []Tool                 `json:"tools"`
+	LockDigest      string                 `json:"lockDigest,omitempty"`
+	Failures        []Failure              `json:"failures"`
+	Skipped         []Skipped              `json:"skipped"`
+	Exceptions      Counters               `json:"exceptions"`
+	Baseline        Counters               `json:"baseline"`
+	Projects        []ProjectSummary       `json:"projects,omitempty"`
+	Targets         []TargetSummary        `json:"targets,omitempty"`
+	Resolution      []ResolutionEntry      `json:"resolution,omitempty"`
+	Capabilities    []Capability           `json:"capabilities,omitempty"`
+	Evidence        []Evidence             `json:"evidence,omitempty"`
+	Executions      []Execution            `json:"executions,omitempty"`
+	Degraded        []Degraded             `json:"degraded,omitempty"`
+	Observations    []ToolchainObservation `json:"observations,omitempty"`
+	Warnings        []ToolWarning          `json:"warnings,omitempty"`
+	Notice          string                 `json:"notice,omitempty"`
 }
 
 // New 创建初始化好空数组的报告对象。
@@ -286,10 +362,54 @@ func (r *Report) Sort() {
 		}
 		return a.Message < b.Message
 	})
+	sort.SliceStable(r.Executions, func(i, j int) bool {
+		a, b := r.Executions[i], r.Executions[j]
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		if a.Tool != b.Tool {
+			return a.Tool < b.Tool
+		}
+		if a.Operation != b.Operation {
+			return a.Operation < b.Operation
+		}
+		return a.StartedAt < b.StartedAt
+	})
+	sort.SliceStable(r.Observations, func(i, j int) bool {
+		a, b := r.Observations[i], r.Observations[j]
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		if a.Ecosystem != b.Ecosystem {
+			return a.Ecosystem < b.Ecosystem
+		}
+		return a.Environment < b.Environment
+	})
+	sort.SliceStable(r.Warnings, func(i, j int) bool {
+		a, b := r.Warnings[i], r.Warnings[j]
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		if a.Engine != b.Engine {
+			return a.Engine < b.Engine
+		}
+		return a.Title < b.Title
+	})
+	sort.SliceStable(r.Degraded, func(i, j int) bool {
+		a, b := r.Degraded[i], r.Degraded[j]
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		if a.Tool != b.Tool {
+			return a.Tool < b.Tool
+		}
+		return a.Reason < b.Reason
+	})
 }
 
 // Finalize 计算计数与退出码，退出码优先级为 2 > 1 > 0。
 func (r *Report) Finalize(releaseEligible bool) {
+	r.dedupe()
 	r.Sort()
 	r.Summary = Summary{}
 	for _, d := range r.Diagnostics {
@@ -302,6 +422,42 @@ func (r *Report) Finalize(releaseEligible bool) {
 			r.Summary.Warn++
 		}
 	}
+	r.Summary.Violations = len(r.Diagnostics)
+	for i := range r.Coverage {
+		c := &r.Coverage[i]
+		category := c.Category
+		if category == "" {
+			switch c.State {
+			case "partial":
+				category = "partial"
+			case "findings":
+				category = "violation"
+			case "passed":
+				category = "passed"
+			case "failed":
+				category = "execution_failed"
+			case "unsupported":
+				if strings.Contains(c.Reason, "计划中") || strings.Contains(c.Reason, "planned") {
+					category = "planned"
+				} else {
+					category = "not_executed"
+				}
+			case "skipped", "not_applicable":
+				category = "not_executed"
+			}
+		}
+		c.Category = category
+		switch category {
+		case "planned":
+			r.Summary.Planned++
+		case "partial":
+			r.Summary.Partial++
+		case "not_executed":
+			r.Summary.NotRun++
+		case "execution_failed":
+			r.Summary.ExecutionFailed++
+		}
+	}
 	r.Summary.Failures = len(r.Failures)
 	r.ReleaseEligible = releaseEligible
 	switch {
@@ -312,6 +468,98 @@ func (r *Report) Finalize(releaseEligible bool) {
 	default:
 		r.ExitCode = 0
 	}
+}
+
+// dedupe 去除完全重复的故障、覆盖、跳过、诊断、降级与执行记录，保持稳定顺序。
+func (r *Report) dedupe() {
+	seenFail := map[string]bool{}
+	fails := make([]Failure, 0, len(r.Failures))
+	for _, f := range r.Failures {
+		key := strings.Join([]string{f.Kind, f.Rule, f.Path, f.Message, f.Project, f.Target, f.ReasonCode}, "|")
+		if seenFail[key] {
+			continue
+		}
+		seenFail[key] = true
+		fails = append(fails, f)
+	}
+	r.Failures = fails
+	seenCov := map[string]bool{}
+	covs := make([]Coverage, 0, len(r.Coverage))
+	for _, c := range r.Coverage {
+		key := strings.Join([]string{c.Project, c.Target, c.ID}, "|")
+		if seenCov[key] {
+			continue
+		}
+		seenCov[key] = true
+		covs = append(covs, c)
+	}
+	r.Coverage = covs
+	seenDiag := map[string]bool{}
+	diags := make([]Diagnostic, 0, len(r.Diagnostics))
+	for _, d := range r.Diagnostics {
+		key := strings.Join([]string{d.ID, d.Severity, d.Path, fmt.Sprint(d.Line), fmt.Sprint(d.Column), d.Symbol, d.Project, d.Target}, "|")
+		if seenDiag[key] {
+			continue
+		}
+		seenDiag[key] = true
+		diags = append(diags, d)
+	}
+	r.Diagnostics = diags
+	seenSkip := map[string]bool{}
+	skips := make([]Skipped, 0, len(r.Skipped))
+	for _, sk := range r.Skipped {
+		key := sk.ID + "|" + sk.Reason
+		if seenSkip[key] {
+			continue
+		}
+		seenSkip[key] = true
+		skips = append(skips, sk)
+	}
+	r.Skipped = skips
+	seenDeg := map[string]bool{}
+	degs := make([]Degraded, 0, len(r.Degraded))
+	for _, d := range r.Degraded {
+		key := d.Project + "|" + d.Target + "|" + d.Tool + "|" + d.Reason
+		if seenDeg[key] {
+			continue
+		}
+		seenDeg[key] = true
+		degs = append(degs, d)
+	}
+	r.Degraded = degs
+	seenExec := map[string]bool{}
+	execs := make([]Execution, 0, len(r.Executions))
+	for _, e := range r.Executions {
+		key := strings.Join([]string{e.Project, e.Target, e.Tool, e.Operation, e.ActualMode, e.ToolVersion, e.ToolDigest, e.Entry, e.ParseStatus, fmt.Sprint(e.ExitCode), fmt.Sprint(e.ValidDiagnostics)}, "|")
+		if seenExec[key] {
+			continue
+		}
+		seenExec[key] = true
+		execs = append(execs, e)
+	}
+	r.Executions = execs
+	seenObs := map[string]bool{}
+	obs := make([]ToolchainObservation, 0, len(r.Observations))
+	for _, o := range r.Observations {
+		key := o.Target + "|" + o.Ecosystem + "|" + o.Environment + "|" + o.MCU + "|" + o.Channel + "|" + o.RustTarget + "|" + fmt.Sprint(o.Approved)
+		if seenObs[key] {
+			continue
+		}
+		seenObs[key] = true
+		obs = append(obs, o)
+	}
+	r.Observations = obs
+	seenWarn := map[string]bool{}
+	warns := make([]ToolWarning, 0, len(r.Warnings))
+	for _, w := range r.Warnings {
+		key := w.Target + "|" + w.Engine + "|" + w.Title + "|" + w.Detail
+		if seenWarn[key] {
+			continue
+		}
+		seenWarn[key] = true
+		warns = append(warns, w)
+	}
+	r.Warnings = warns
 }
 
 // JSON 输出单个 JSON 对象，不混入日志，且不转义中文。
