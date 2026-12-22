@@ -1110,9 +1110,7 @@ func buildTargetEnvironmentViews(tp *m6TargetPlan, root string, rcfg *config.Con
 		gccOK = true
 	}
 	for _, env := range tp.PIO.Envs {
-		if !env.Active && (tp.PIO.Primary == nil || env.Name != tp.PIO.Primary.Name) {
-			continue
-		}
+		// 多板分别报告：所有已解析环境都进入观测，Active 标记默认环境。
 		mcu := runner.MCUDisplayName(env.MCU)
 		compiler := ""
 		if env.ToolchainPrefix != "" {

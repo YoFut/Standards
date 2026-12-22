@@ -42,6 +42,8 @@ type PIOEnv struct {
 type PIOInfo struct {
 	Root        string
 	DefaultEnvs []string
+	BoardsDirs  []string
+	Conflicts   []string
 	Envs        []PIOEnv
 	Primary     *PIOEnv
 	Warnings    []string
@@ -67,6 +69,38 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 	info := &PIOInfo{Root: rootAbs}
 	if pioSec, ok := sections["platformio"]; ok {
 		info.DefaultEnvs = splitList(pioSec.Keys["default_envs"])
+		// 自定义 boards_dir：仅允许项目内安全相对目录。
+		for _, bd := range splitCommaList([]string{pioSec.Keys["boards_dir"]}) {
+			clean := strings.TrimSpace(bd)
+			if clean == "" {
+				continue
+			}
+			clean = filepath.ToSlash(clean)
+			if strings.Contains(clean, "\\") || strings.HasPrefix(clean, "/") || strings.Contains(clean, ":") {
+				info.Warnings = append(info.Warnings, "忽略非法 boards_dir: "+bd)
+				continue
+			}
+			bad := false
+			for _, seg := range strings.Split(clean, "/") {
+				if seg == "" || seg == "." || seg == ".." {
+					bad = true
+				}
+			}
+			if bad {
+				info.Warnings = append(info.Warnings, "忽略越界 boards_dir: "+bd)
+				continue
+			}
+			abs := filepath.Join(rootAbs, filepath.FromSlash(clean))
+			if !withinRootAbs(rootAbs, abs) {
+				info.Warnings = append(info.Warnings, "忽略越界 boards_dir: "+bd)
+				continue
+			}
+			if real, rerr := filepath.EvalSymlinks(abs); rerr == nil && !withinRootAbs(rootAbs, real) {
+				info.Warnings = append(info.Warnings, "忽略链接越界的 boards_dir: "+bd)
+				continue
+			}
+			info.BoardsDirs = append(info.BoardsDirs, abs)
+		}
 	}
 	global := sections["env"]
 	usedAsBase := map[string]bool{}
@@ -148,6 +182,19 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 				}
 			}
 		}
+		// 展开 ${env.key} / ${section.key} / ${this.key} 变量引用；循环或未解析单列。
+		expandedMerged := map[string]string{}
+		for k, v := range merged {
+			expandedMerged[k] = expandPIOValue(v, name, merged, sections, global, 0, map[string]bool{}, &info.Warnings)
+		}
+		merged = expandedMerged
+		expandedLists := map[string][]string{}
+		for k, vals := range lists {
+			for _, v := range vals {
+				expandedLists[k] = append(expandedLists[k], expandPIOValue(v, name, merged, sections, global, 0, map[string]bool{}, &info.Warnings))
+			}
+		}
+		lists = expandedLists
 		env := PIOEnv{Name: name, Active: true}
 		env.Extends = splitList(merged["extends"])
 		env.Platform = strings.TrimSpace(merged["platform"])
@@ -156,16 +203,21 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		env.BuildFlags = splitListTokens(lists["build_flags"])
 		env.BuildUnflags = splitListTokens(lists["build_unflags"])
 		env.PlatformPackages = splitCommaList(lists["platform_packages"])
-		board, berr := resolvePIOBoard(rootAbs, env.Board)
+		board, berr := resolvePIOBoard(rootAbs, env.Board, info.BoardsDirs)
 		if berr != nil {
 			info.Warnings = append(info.Warnings, fmt.Sprintf("环境 %s: %v", name, berr))
 		}
 		if board != nil {
 			env.BoardJSON = board.SourcePath
 			env.BoardExtraFlags = shellSplit(board.ExtraFlags)
-			env.MCU = strings.TrimSpace(merged["board_build.mcu"])
+			overrideMCU := strings.TrimSpace(merged["board_build.mcu"])
+			env.MCU = overrideMCU
 			if env.MCU == "" {
 				env.MCU = board.MCU
+			} else if board.MCU != "" && !strings.EqualFold(overrideMCU, board.MCU) {
+				msg := fmt.Sprintf("环境 %s 的 board_build.mcu=%s 与开发板 %s 的 build.mcu=%s 冲突，按显式覆盖处理", name, overrideMCU, env.Board, board.MCU)
+				info.Conflicts = append(info.Conflicts, msg)
+				info.Warnings = append(info.Warnings, msg)
 			}
 			env.Variant = strings.TrimSpace(merged["board_build.variant"])
 			if env.Variant == "" {
@@ -210,6 +262,98 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		info.Primary = &envCopy
 	}
 	return info, nil
+}
+
+// expandPIOValue 递归展开 PlatformIO 变量引用，检测循环与未解析引用。
+func expandPIOValue(s, envName string, merged map[string]string, sections map[string]*iniSection, global *iniSection, depth int, visited map[string]bool, warnings *[]string) string {
+	if !strings.Contains(s, "${") {
+		return s
+	}
+	if depth > 8 {
+		*warnings = append(*warnings, "PlatformIO 变量引用循环: "+s)
+		return s
+	}
+	var out strings.Builder
+	rest := s
+	for {
+		idx := strings.Index(rest, "${")
+		if idx < 0 {
+			out.WriteString(rest)
+			break
+		}
+		out.WriteString(rest[:idx])
+		end := strings.Index(rest[idx:], "}")
+		if end < 0 {
+			out.WriteString(rest[idx:])
+			break
+		}
+		ref := rest[idx+2 : idx+end]
+		rest = rest[idx+end+1:]
+		if visited[ref] {
+			*warnings = append(*warnings, "PlatformIO 变量引用循环: "+ref)
+			out.WriteString("${" + ref + "}")
+			continue
+		}
+		val, ok := resolvePIOVar(ref, envName, merged, sections, global)
+		if !ok {
+			*warnings = append(*warnings, "PlatformIO 变量引用无法解析: "+ref)
+			out.WriteString("${" + ref + "}")
+			continue
+		}
+		visited[ref] = true
+		out.WriteString(expandPIOValue(val, envName, merged, sections, global, depth+1, visited, warnings))
+		delete(visited, ref)
+	}
+	return out.String()
+}
+
+// resolvePIOVar 解析 env./this./platformio./自定义段引用。
+func resolvePIOVar(ref, envName string, merged map[string]string, sections map[string]*iniSection, global *iniSection) (string, bool) {
+	ref = strings.TrimSpace(ref)
+	dot := strings.Index(ref, ".")
+	if dot <= 0 || dot == len(ref)-1 {
+		return "", false
+	}
+	section, key := ref[:dot], ref[dot+1:]
+	switch section {
+	case "this":
+		if v, ok := merged[key]; ok {
+			return v, true
+		}
+		if sec, ok := sections["env:"+envName]; ok {
+			if v, ok := sec.Keys[key]; ok {
+				return v, true
+			}
+		}
+		return "", false
+	case "env":
+		if v, ok := merged[key]; ok {
+			return v, true
+		}
+		if global != nil {
+			if v, ok := global.Keys[key]; ok {
+				return v, true
+			}
+		}
+		return "", false
+	default:
+		if sec, ok := sections[section]; ok {
+			if v, ok := sec.Keys[key]; ok {
+				return v, true
+			}
+		}
+		if global != nil {
+			if v, ok := global.Keys[section+"."+key]; ok {
+				return v, true
+			}
+		}
+		if sec, ok := sections["env:"+envName]; ok {
+			if v, ok := sec.Keys[key]; ok && section == envName {
+				return v, true
+			}
+		}
+		return "", false
+	}
 }
 
 // parseINI 解析 PlatformIO INI，支持多行缩进值与注释。
@@ -369,7 +513,7 @@ func shellSplit(s string) []string {
 }
 
 // resolvePIOBoard 依优先级查找 boards/<board>.json：项目 boards/、核心平台、包目录。
-func resolvePIOBoard(root, board string) (*PIOBoard, error) {
+func resolvePIOBoard(root, board string, boardsDirs []string) (*PIOBoard, error) {
 	board = strings.TrimSpace(board)
 	if board == "" {
 		return nil, fmt.Errorf("缺少 board 声明")
@@ -378,6 +522,9 @@ func resolvePIOBoard(root, board string) (*PIOBoard, error) {
 		return nil, fmt.Errorf("board 名称非法: %q", board)
 	}
 	var candidates []string
+	for _, bd := range boardsDirs {
+		candidates = append(candidates, filepath.Join(bd, board+".json"))
+	}
 	candidates = append(candidates, filepath.Join(root, "boards", board+".json"))
 	for _, core := range platformIOCoreDirs() {
 		platPattern := filepath.Join(core, "platforms")
