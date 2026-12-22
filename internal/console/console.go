@@ -28,6 +28,7 @@ type Options struct {
 	Color     string // auto|always|never
 	Progress  string // auto|tty|plain|none
 	GroupBy   string // rule|file|kind
+	Width     string // auto 或正整数列宽
 	MaxIssues int
 	Verbose   bool
 	Quiet     bool
@@ -148,6 +149,8 @@ type Renderer struct {
 	closed     bool
 	liveErrors int
 	liveWarns  int
+	widthOut   int
+	widthErr   int
 }
 
 // New 创建渲染器并解析颜色/进度模式。
@@ -168,6 +171,8 @@ func New(out, errOut io.Writer, opts Options) *Renderer {
 		progress: ResolveProgress(opts.Progress, errOut),
 		palOut:   Palette{enabled: ResolveColor(opts.Color, out)},
 		palErr:   Palette{enabled: ResolveColor(opts.Color, errOut)},
+		widthOut: ResolveWidth(opts.Width, out),
+		widthErr: ResolveWidth(opts.Width, errOut),
 		stopCh:   make(chan struct{}),
 	}
 	if r.progress == "tty" && !opts.Quiet {
@@ -367,14 +372,18 @@ func (r *Renderer) writeFailureLocked(ev progress.Event) {
 	if ev.Path != "" {
 		loc += ev.Path + " "
 	}
-	line := fmt.Sprintf("%s [%s] %s%s", icon, code, loc, ev.Message)
-	if r.progress == "tty" && r.active != "" {
-		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
-		fmt.Fprintln(r.errOut, line)
-		r.drawActiveLocked()
-		return
+	prefixPlain := fmt.Sprintf("✖ [%s] %s", code, loc)
+	prefixColored := fmt.Sprintf("%s [%s] %s", icon, code, loc)
+	lines := wrapWithPrefix(prefixPlain, prefixColored, ev.Message, r.widthErr, "  ")
+	for _, line := range lines {
+		if r.progress == "tty" && r.active != "" {
+			_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+			fmt.Fprintln(r.errOut, line)
+			r.drawActiveLocked()
+		} else {
+			fmt.Fprintln(r.errOut, line)
+		}
 	}
-	fmt.Fprintln(r.errOut, line)
 }
 
 func diagnosticLine(p Palette, path string, line, col int, severity, ruleID, symbol, message string) string {
@@ -395,6 +404,10 @@ func diagnosticLine(p Palette, path string, line, col int, severity, ruleID, sym
 func (r *Renderer) RenderReport(rep *report.Report) string {
 	var b strings.Builder
 	p := r.palOut
+	width := r.widthOut
+	if width <= 0 {
+		width = 100
+	}
 	mode := rep.Mode
 	if mode == "" {
 		mode = "check"
@@ -404,9 +417,10 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		b.WriteString(" · " + p.Cyan("mode="+rep.AnalysisMode))
 	}
 	b.WriteString(fmt.Sprintf(" · exit=%d\n", rep.ExitCode))
-	if rep.Notice != "" {
-		b.WriteString(p.Dim("说明: " + rep.Notice))
-		b.WriteString("\n")
+	if rep.Notice != "" && !r.opts.Quiet {
+		for _, line := range WrapText("说明: "+rep.Notice, width, "  ") {
+			b.WriteString(p.Dim(line) + "\n")
+		}
 	}
 	// 计数摘要。
 	b.WriteString(fmt.Sprintf("%s %d · %s %d · %s %d · %s %d\n",
@@ -414,22 +428,28 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		p.Red("error"), rep.Summary.Error,
 		p.Yellow("warn"), rep.Summary.Warn,
 		p.Red("failures"), rep.Summary.Failures))
-	if rep.LockDigest != "" {
-		b.WriteString(p.Dim("锁摘要: "+rep.LockDigest) + "\n")
+	if rep.LockDigest != "" && !r.opts.Quiet {
+		for _, line := range WrapText("锁摘要: "+rep.LockDigest, width, "  ") {
+			b.WriteString(p.Dim(line) + "\n")
+		}
 	}
 	if len(rep.Tools) > 0 && !r.opts.Quiet {
 		names := make([]string, 0, len(rep.Tools))
 		for _, t := range rep.Tools {
 			names = append(names, t.Name+" "+t.Version)
 		}
-		b.WriteString(p.Dim("工具: "+strings.Join(names, "；")) + "\n")
+		for _, line := range WrapText("工具: "+strings.Join(names, "；"), width, "  ") {
+			b.WriteString(p.Dim(line) + "\n")
+		}
 	}
 	if len(rep.Targets) > 0 && !r.opts.Quiet {
 		parts := make([]string, 0, len(rep.Targets))
 		for _, t := range rep.Targets {
 			parts = append(parts, fmt.Sprintf("%s(%s, %s, %d files)", t.Name, t.Project, t.Kind, t.Files))
 		}
-		b.WriteString(p.Dim("目标: "+strings.Join(parts, "；")) + "\n")
+		for _, line := range WrapText("目标: "+strings.Join(parts, "；"), width, "  ") {
+			b.WriteString(p.Dim(line) + "\n")
+		}
 	}
 
 	// 执行故障优先输出并归类。
@@ -462,12 +482,14 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 				if f.Rule != "" {
 					loc += "(" + f.Rule + ") "
 				}
-				b.WriteString("    " + p.Red("✖") + " " + loc + f.Message + "\n")
+				for _, line := range WrapText(loc+f.Message, width-6, "  ") {
+					b.WriteString("    " + p.Red("✖") + " " + p.Red(line) + "\n")
+				}
 			}
 		}
 	}
 
-	// 错误/阻断诊断与警告分类分组输出。
+	// 错误/阻断诊断与警告：规则级折叠 + 宽度感知排版。
 	hard, warns := splitDiagnostics(rep.Diagnostics)
 	displayed := 0
 	limit := r.opts.MaxIssues
@@ -485,15 +507,65 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		b.WriteString("\n" + header + "\n")
 		groups := groupDiagnostics(list, r.opts.GroupBy)
 		for _, g := range groups {
-			b.WriteString("  " + p.Severity(g.severity, fmt.Sprintf("%s × %d", g.label, len(g.items))) + "\n")
-			for _, d := range g.items {
-				if limit > 0 && displayed >= limit {
-					continue
+			icon := "✖"
+			if g.severity == "warn" {
+				icon = "⚠"
+			}
+			switch r.opts.GroupBy {
+			case "file":
+				headPlain := fmt.Sprintf("%s %s × %d", icon, g.label, len(g.items))
+				for _, line := range WrapText(headPlain, width-2, "  ") {
+					b.WriteString("  " + p.Severity(g.severity, line) + "\n")
 				}
-				displayed++
-				b.WriteString("    " + diagnosticLine(p, d.Path, d.Line, d.Column, d.Severity, d.ID, d.Symbol, d.Message) + "\n")
-				if d.Remedy != "" {
-					b.WriteString("      " + p.Dim("修复: "+d.Remedy) + "\n")
+				for _, d := range g.items {
+					if limit > 0 && displayed >= limit {
+						continue
+					}
+					displayed++
+					b.WriteString("    " + r.occurrenceCompact(d, width, false) + "\n")
+					if r.opts.Verbose {
+						b.WriteString("      " + p.Dim("规则: "+d.ID+" "+d.Message+"；修复: "+d.Remedy) + "\n")
+					}
+				}
+			case "kind":
+				headPlain := fmt.Sprintf("%s %s × %d", icon, g.label, len(g.items))
+				for _, line := range WrapText(headPlain, width-2, "  ") {
+					b.WriteString("  " + p.Severity(g.severity, line) + "\n")
+				}
+				for _, d := range g.items {
+					if limit > 0 && displayed >= limit {
+						continue
+					}
+					displayed++
+					b.WriteString("    " + r.occurrenceCompact(d, width, true) + "\n")
+					if r.opts.Verbose {
+						b.WriteString("      " + p.Dim("规则: "+d.ID+" "+d.Message+"；修复: "+d.Remedy) + "\n")
+					}
+				}
+			default:
+				first := g.items[0]
+				headPlain := fmt.Sprintf("%s %s × %d [%s] %s", icon, g.label, len(g.items), strings.ToUpper(g.severity), first.Message)
+				for _, line := range WrapText(headPlain, width-2, "  ") {
+					b.WriteString("  " + p.Severity(g.severity, line) + "\n")
+				}
+				if first.Remedy != "" {
+					for _, line := range WrapText("修复: "+first.Remedy, width-4, "  ") {
+						b.WriteString("    " + p.Dim(line) + "\n")
+					}
+				}
+				for _, d := range g.items {
+					if limit > 0 && displayed >= limit {
+						continue
+					}
+					displayed++
+					if r.opts.Verbose {
+						b.WriteString("    " + diagnosticLine(p, d.Path, d.Line, d.Column, d.Severity, d.ID, d.Symbol, d.Message) + "\n")
+						if d.Remedy != "" {
+							b.WriteString("      " + p.Dim("修复: "+d.Remedy) + "\n")
+						}
+					} else {
+						b.WriteString("    " + r.occurrenceCompact(d, width, true) + "\n")
+					}
 				}
 			}
 		}
@@ -503,7 +575,9 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		renderSection(fmt.Sprintf("警告 (%d)", len(warns)), "warn", warns)
 	}
 	if limit > 0 && displayed < len(hard)+len(warns) {
-		b.WriteString(p.Dim(fmt.Sprintf("... 其余 %d 条诊断已省略（使用 --verbose 或 --max-issues 0 查看全部）\n", len(hard)+len(warns)-displayed)))
+		for _, line := range WrapText(fmt.Sprintf("... 其余 %d 条诊断已省略（使用 --verbose 或 --max-issues 0 查看全部）", len(hard)+len(warns)-displayed), width, "  ") {
+			b.WriteString(p.Dim(line) + "\n")
+		}
 	}
 
 	// 能力与覆盖概要。
@@ -525,7 +599,13 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 	if len(missingCaps) > 0 && !r.opts.Quiet {
 		b.WriteString("\n" + p.Yellow("能力提示") + "\n")
 		for _, m := range missingCaps {
-			b.WriteString("  " + p.Yellow("⚠") + " " + m + "\n")
+			for i, line := range WrapText("⚠ "+m, width-2, "  ") {
+				if i == 0 {
+					b.WriteString("  " + p.Yellow(line) + "\n")
+				} else {
+					b.WriteString("  " + p.Yellow(line) + "\n")
+				}
+			}
 		}
 	}
 	if len(rep.Coverage) > 0 && !r.opts.Quiet {
@@ -552,10 +632,14 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 				parts = append(parts, fmt.Sprintf("%s=%d", st, n))
 			}
 		}
-		b.WriteString("\n" + p.Bold("规则覆盖") + " · " + strings.Join(parts, " · ") + "\n")
+		for _, line := range WrapText("规则覆盖 · "+strings.Join(parts, " · "), width, "  ") {
+			b.WriteString(p.Bold(line) + "\n")
+		}
 		if len(nonPassed) > 0 {
 			sort.Strings(nonPassed)
-			b.WriteString("  " + p.Dim(strings.Join(nonPassed, "；")) + "\n")
+			for _, line := range WrapText(strings.Join(nonPassed, "；"), width-2, "  ") {
+				b.WriteString("  " + p.Dim(line) + "\n")
+			}
 		}
 	}
 	if len(rep.Skipped) > 0 && !r.opts.Quiet {
@@ -566,6 +650,54 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 	}
 	b.WriteString(fmt.Sprintf("例外命中: %d，基线命中: %d\n", rep.Exceptions.Hits, rep.Baseline.Hits))
 	return b.String()
+}
+
+// occurrenceCompact 输出单条命中的紧凑定位行，按显示宽度截断路径/符号。
+func (r *Renderer) occurrenceCompact(d report.Diagnostic, width int, includePath bool) string {
+	p := r.palOut
+	budget := width - 4
+	if budget < 20 {
+		budget = 20
+	}
+	symW := DisplayWidth(d.Symbol)
+	loc := d.Path
+	if d.Line > 0 {
+		loc = fmt.Sprintf("%s:%d:%d", d.Path, d.Line, d.Column)
+	}
+	if includePath {
+		maxLoc := budget
+		if d.Symbol != "" {
+			maxLoc = budget - symW - 2
+		}
+		if maxLoc < 16 {
+			maxLoc = 16
+		}
+		locPlain := EllipsizeMiddle(loc, maxLoc)
+		out := p.Cyan(locPlain)
+		if d.Symbol != "" {
+			sym := d.Symbol
+			if DisplayWidth(locPlain)+2+symW > budget {
+				sym = TruncateDisplay(sym, budget-DisplayWidth(locPlain)-3)
+			}
+			out += "  " + p.Magenta(sym)
+		}
+		return out
+	}
+	headPlain := fmt.Sprintf("[%s] %s ", strings.ToUpper(d.Severity), d.ID)
+	avail := budget - DisplayWidth(headPlain)
+	if d.Symbol != "" {
+		avail -= symW + 2
+	}
+	if avail < 12 {
+		avail = 12
+	}
+	locPlain := EllipsizeMiddle(loc, avail)
+	out := p.Severity(d.Severity, "["+strings.ToUpper(d.Severity)+"]") + " " + p.Cyan(d.ID)
+	if d.Symbol != "" {
+		out += "  " + p.Magenta(d.Symbol)
+	}
+	out += "  " + p.Cyan(locPlain)
+	return out
 }
 
 func splitDiagnostics(list []report.Diagnostic) (hard, warns []report.Diagnostic) {
@@ -645,4 +777,21 @@ func groupDiagnostics(list []report.Diagnostic, groupBy string) []diagGroup {
 		return groups[i].key < groups[j].key
 	})
 	return groups
+}
+
+// wrapWithPrefix 输出带彩色前缀并按显示宽度换行的单条消息。
+func wrapWithPrefix(prefixPlain, prefixColored, text string, width int, indent string) []string {
+	if width <= 0 {
+		return []string{prefixColored + text}
+	}
+	full := prefixPlain + text
+	var out []string
+	for i, line := range WrapText(full, width, indent) {
+		if i == 0 && strings.HasPrefix(line, prefixPlain) {
+			out = append(out, prefixColored+strings.TrimPrefix(line, prefixPlain))
+		} else {
+			out = append(out, line)
+		}
+	}
+	return out
 }
