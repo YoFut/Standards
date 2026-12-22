@@ -10,11 +10,11 @@ import (
 	"runtime"
 	"sort"
 	"strings"
-	"text/tabwriter"
 
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/console"
 )
 
 // docsGeneratedPath 返回规则参考页相对项目根的路径。
@@ -40,9 +40,10 @@ func cmdVersion(opt *cliOptions, stdout, stderr io.Writer) int {
 		}
 		return writeJSON(stdout, stderr, obj)
 	}
-	fmt.Fprintf(stdout, "yofut %s\n", toolVersion)
-	fmt.Fprintf(stdout, "规则版本: %s\n", catalog.RulesVersion)
-	fmt.Fprintf(stdout, "平台: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	fmt.Fprintf(stdout, "%s %s\n", pal.Bold(pal.Cyan("yofut")), pal.Bold(pal.Green(toolVersion)))
+	fmt.Fprintf(stdout, "%s %s\n", pal.Dim("规则版本:"), pal.Cyan(catalog.RulesVersion))
+	fmt.Fprintf(stdout, "%s %s\n", pal.Dim("平台:"), pal.Cyan(runtime.GOOS+"/"+runtime.GOARCH))
 	return 0
 }
 
@@ -163,12 +164,57 @@ func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
 		}{Schema: 1, RulesVersion: catalog.RulesVersion, Rules: rows}
 		return writeJSON(stdout, stderr, obj)
 	}
-	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "规则 ID\t级别\t状态\t检查器\t预设来源\t来源\t引擎\t标题")
-	for _, r := range rows {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.Severity, r.Status, r.Check, r.Preset, r.Source, r.Engine, r.Title)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	headers := []string{"规则 ID", "级别", "状态", "检查器", "预设来源", "来源", "引擎", "标题"}
+	widths := make([]int, len(headers))
+	for i, h := range headers {
+		widths[i] = console.DisplayWidth(h)
 	}
-	tw.Flush()
+	type tableRow struct {
+		plain   []string
+		colored []string
+	}
+	var table []tableRow
+	for _, r := range rows {
+		sev := pal.Severity(r.Severity, r.Severity)
+		status := pal.Green(r.Status)
+		switch r.Status {
+		case "partial":
+			status = pal.Yellow(r.Status)
+		case "planned":
+			status = pal.Red(r.Status)
+		}
+		source := r.Source
+		if source == "builtin" {
+			source = pal.Cyan(source)
+		} else {
+			source = pal.Magenta(source)
+		}
+		plain := []string{r.ID, r.Severity, r.Status, r.Check, r.Preset, r.Source, r.Engine, r.Title}
+		colored := []string{pal.Cyan(r.ID), sev, status, pal.Cyan(r.Check), pal.Magenta(r.Preset), source, pal.Yellow(r.Engine), r.Title}
+		for i, cell := range plain {
+			if w := console.DisplayWidth(cell); w > widths[i] {
+				widths[i] = w
+			}
+		}
+		table = append(table, tableRow{plain: plain, colored: colored})
+	}
+	headerCells := make([]string, len(headers))
+	for i, h := range headers {
+		headerCells[i] = pal.Bold(console.PadDisplay(h, widths[i]))
+	}
+	fmt.Fprintln(stdout, strings.TrimRight(strings.Join(headerCells, "  "), " "))
+	for _, row := range table {
+		cells := make([]string, len(row.plain))
+		for i := range row.plain {
+			pad := widths[i] - console.DisplayWidth(row.plain[i])
+			if pad < 0 {
+				pad = 0
+			}
+			cells[i] = row.colored[i] + strings.Repeat(" ", pad)
+		}
+		fmt.Fprintln(stdout, strings.TrimRight(strings.Join(cells, "  "), " "))
+	}
 	return 0
 }
 
@@ -272,38 +318,47 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}
 		return writeJSON(stdout, stderr, obj)
 	}
-	fmt.Fprintf(stdout, "规则: %s\n", r.ID)
-	fmt.Fprintf(stdout, "标题: %s\n", r.Title)
-	fmt.Fprintf(stdout, "级别: %s\n", r.Severity)
-	fmt.Fprintf(stdout, "状态: %s\n", r.Status)
-	fmt.Fprintf(stdout, "范围: %s\n", r.Scope)
-	fmt.Fprintf(stdout, "语言: %s\n", strings.Join(r.Languages, ", "))
-	fmt.Fprintf(stdout, "引擎: %s\n", r.Engine)
-	fmt.Fprintf(stdout, "检查器: %s\n", r.Check)
-	fmt.Fprintf(stdout, "来源: %s\n", r.SourceLabel())
-	fmt.Fprintf(stdout, "原因: %s\n", r.Reason)
-	fmt.Fprintf(stdout, "修复: %s\n", r.Remedy)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	label := func(s string) string { return pal.Dim(s) }
+	status := pal.Green(r.Status)
+	switch r.Status {
+	case "partial":
+		status = pal.Yellow(r.Status)
+	case "planned":
+		status = pal.Red(r.Status)
+	}
+	fmt.Fprintf(stdout, "%s %s\n", label("规则:"), pal.Bold(pal.Cyan(r.ID)))
+	fmt.Fprintf(stdout, "%s %s\n", label("标题:"), pal.Bold(r.Title))
+	fmt.Fprintf(stdout, "%s %s\n", label("级别:"), pal.Severity(r.Severity, r.Severity))
+	fmt.Fprintf(stdout, "%s %s\n", label("状态:"), status)
+	fmt.Fprintf(stdout, "%s %s\n", label("范围:"), r.Scope)
+	fmt.Fprintf(stdout, "%s %s\n", label("语言:"), strings.Join(r.Languages, ", "))
+	fmt.Fprintf(stdout, "%s %s\n", label("引擎:"), pal.Yellow(r.Engine))
+	fmt.Fprintf(stdout, "%s %s\n", label("检查器:"), pal.Cyan(r.Check))
+	fmt.Fprintf(stdout, "%s %s\n", label("来源:"), pal.Magenta(r.SourceLabel()))
+	fmt.Fprintf(stdout, "%s %s\n", label("原因:"), r.Reason)
+	fmt.Fprintf(stdout, "%s %s\n", label("修复:"), pal.Green(r.Remedy))
 	if r.Boundary != "" {
-		fmt.Fprintf(stdout, "边界说明: %s\n", r.Boundary)
+		fmt.Fprintf(stdout, "%s %s\n", label("边界说明:"), r.Boundary)
 	}
 	if r.Positive != "" {
-		fmt.Fprintf(stdout, "命中示例: %s\n", r.Positive)
-		printFixtureFiles(stdout, posFiles)
+		fmt.Fprintf(stdout, "%s %s\n", label("命中示例:"), pal.Cyan(r.Positive))
+		printFixtureFilesColored(stdout, posFiles, pal)
 	}
 	if r.Negative != "" {
-		fmt.Fprintf(stdout, "通过示例: %s\n", r.Negative)
-		printFixtureFiles(stdout, negFiles)
+		fmt.Fprintf(stdout, "%s %s\n", label("通过示例:"), pal.Cyan(r.Negative))
+		printFixtureFilesColored(stdout, negFiles, pal)
 	}
 	if len(r.Uncovered) > 0 {
-		fmt.Fprintln(stdout, "未覆盖条件:")
+		fmt.Fprintln(stdout, pal.Yellow("未覆盖条件:"))
 		for _, u := range r.Uncovered {
-			fmt.Fprintf(stdout, "  - %s\n", u)
+			fmt.Fprintf(stdout, "  %s %s\n", pal.Yellow("-"), u)
 		}
 	}
 	if len(r.MissingEvidence) > 0 {
-		fmt.Fprintln(stdout, "缺失证据:")
+		fmt.Fprintln(stdout, pal.Red("缺失证据:"))
 		for _, m := range r.MissingEvidence {
-			fmt.Fprintf(stdout, "  - %s\n", m)
+			fmt.Fprintf(stdout, "  %s %s\n", pal.Red("-"), m)
 		}
 	}
 	return 0
@@ -317,8 +372,12 @@ type fixtureView struct {
 
 // printFixtureFiles 输出夹具文件内容，便于开发者理解命中与通过边界。
 func printFixtureFiles(w io.Writer, files []fixtureView) {
+	printFixtureFilesColored(w, files, console.NewPalette(false))
+}
+
+func printFixtureFilesColored(w io.Writer, files []fixtureView, pal console.Palette) {
 	for _, f := range files {
-		fmt.Fprintf(w, "--- %s ---\n", f.Path)
+		fmt.Fprintf(w, "%s\n", pal.Cyan("--- "+f.Path+" ---"))
 		fmt.Fprint(w, f.Content)
 		if !strings.HasSuffix(f.Content, "\n") {
 			fmt.Fprintln(w)
@@ -345,7 +404,8 @@ func cmdDocs(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		if err := os.WriteFile(target, expected, 0o644); err != nil {
 			return writeCommandError(opt.format, stdout, stderr, "写入规则参考页失败: "+err.Error(), 2)
 		}
-		fmt.Fprintf(stdout, "已生成 %s\n", filepath.ToSlash(filepath.Join("docs", "rules.generated.md")))
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+		fmt.Fprintf(stdout, "%s 已生成 %s\n", pal.Green("✔"), filepath.ToSlash(filepath.Join("docs", "rules.generated.md")))
 		return 0
 	case "check":
 		actual, err := os.ReadFile(target)
@@ -360,7 +420,8 @@ func cmdDocs(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 			return writeCommandError(opt.format, stdout, stderr,
 				"规则参考页 docs/rules.generated.md 与规则目录不一致（检测到漂移），请运行 yofut docs generate 后提交", 2)
 		}
-		fmt.Fprintln(stdout, "规则参考页与内嵌规则目录一致")
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+		fmt.Fprintf(stdout, "%s 规则参考页与内嵌规则目录一致\n", pal.Green("✔"))
 		return 0
 	default:
 		return writeCommandError(opt.format, stdout, stderr, fmt.Sprintf("未知 docs 子命令 %q", args[0]), 2)

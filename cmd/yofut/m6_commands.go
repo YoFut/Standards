@@ -83,7 +83,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 	var observer progress.Observer
 	if opt.format == "text" {
 		live = console.New(stdout, stderr, console.Options{
-			Color: opt.colorMode, Progress: opt.progressMode, GroupBy: opt.groupBy,
+			Color: opt.colorMode, Progress: opt.progressMode, GroupBy: opt.groupBy, Width: opt.widthMode,
 			MaxIssues: opt.maxIssues, Verbose: opt.verbose, Quiet: opt.quiet,
 		})
 		defer live.Close()

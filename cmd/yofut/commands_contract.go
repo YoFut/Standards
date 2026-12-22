@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/YoFut/Standards/internal/console"
 	"github.com/YoFut/Standards/internal/contract"
 )
 
@@ -48,6 +49,7 @@ func cmdContract(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	fmt.Fprintf(stdout, "契约 %s v%d 验证通过（%s）\n", name, version, strings.TrimSpace(opt.manifest))
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	fmt.Fprintf(stdout, "%s 契约 %s v%d 验证通过（%s）\n", pal.Green("✔"), pal.Bold(pal.Cyan(name)), version, pal.Dim(strings.TrimSpace(opt.manifest)))
 	return 0
 }

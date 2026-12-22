@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/console"
 	"github.com/YoFut/Standards/internal/report"
 	"github.com/YoFut/Standards/internal/runner"
 )
@@ -84,7 +85,8 @@ func cmdBaseline(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 			}
 			return writeJSON(stdout, stderr, obj)
 		}
-		fmt.Fprintf(stdout, "已生成 %s：%d 条记录（共 %d 次出现），请人工审阅后提交\n", config.BaselineFileName, len(entries), totalCount(entries))
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+		fmt.Fprintf(stdout, "%s 已生成 %s：%d 条记录（共 %d 次出现），请人工审阅后提交\n", pal.Green("✔"), pal.Cyan(config.BaselineFileName), len(entries), totalCount(entries))
 		return 0
 	case "prune":
 		existing, err := config.LoadBaseline(opt.root)
@@ -145,7 +147,8 @@ func cmdBaseline(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 			}{Schema: 1, Removed: removed, Kept: len(kept), Updated: updated}
 			return writeJSON(stdout, stderr, obj)
 		}
-		fmt.Fprintf(stdout, "基线裁剪完成：移除 %d 条消失记录，保留 %d 条\n", removed, len(kept))
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+		fmt.Fprintf(stdout, "%s 基线裁剪完成：移除 %d 条消失记录，保留 %d 条\n", pal.Green("✔"), removed, len(kept))
 		return 0
 	}
 	return 2

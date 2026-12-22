@@ -132,10 +132,11 @@ func cmdInit(opt *cliOptions, stdout, stderr io.Writer) int {
 		}
 		return writeJSON(stdout, stderr, obj)
 	}
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
 	if wrote {
-		fmt.Fprintf(stdout, "初始化完成：写入 %s 与 %s（预设 %s）\n", config.ConfigFileName, config.LockFileName, opt.preset)
+		fmt.Fprintf(stdout, "%s 初始化完成：写入 %s 与 %s（预设 %s）\n", pal.Green("✔"), pal.Cyan(config.ConfigFileName), pal.Cyan(config.LockFileName), pal.Magenta(opt.preset))
 	} else {
-		fmt.Fprintf(stdout, "初始化完成：%s 与 %s 已存在且内容一致（预设 %s）\n", config.ConfigFileName, config.LockFileName, opt.preset)
+		fmt.Fprintf(stdout, "%s 初始化完成：%s 与 %s 已存在且内容一致（预设 %s）\n", pal.Green("✔"), pal.Cyan(config.ConfigFileName), pal.Cyan(config.LockFileName), pal.Magenta(opt.preset))
 	}
 	return 0
 }
@@ -406,9 +407,10 @@ func cmdLock(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}{Schema: 1, Updated: true, Diff: diffs}
 		return writeJSON(stdout, stderr, obj)
 	}
-	fmt.Fprintf(stdout, "已更新 %s，差异如下：\n", config.LockFileName)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	fmt.Fprintf(stdout, "%s 已更新 %s，差异如下：\n", pal.Green("✔"), pal.Cyan(config.LockFileName))
 	for _, d := range diffs {
-		fmt.Fprintf(stdout, "  - %s\n", d)
+		fmt.Fprintf(stdout, "  %s %s\n", pal.Yellow("-"), d)
 	}
 	return 0
 }

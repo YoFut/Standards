@@ -47,7 +47,7 @@ func outputReport(opt *cliOptions, rep *report.Report, stdout, stderr io.Writer)
 		return rep.ExitCode
 	}
 	renderer := console.New(stdout, stderr, console.Options{
-		Color: opt.colorMode, Progress: "none", GroupBy: opt.groupBy,
+		Color: opt.colorMode, Progress: "none", GroupBy: opt.groupBy, Width: opt.widthMode,
 		MaxIssues: opt.maxIssues, Verbose: opt.verbose, Quiet: opt.quiet,
 	})
 	defer renderer.Close()

@@ -17,6 +17,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/YoFut/Standards/internal/console"
 )
 
 // toolVersion 表示 CLI 版本，随发布构建可覆盖。
@@ -40,6 +42,7 @@ type cliOptions struct {
 	timeoutSec    int
 	colorMode     string
 	progressMode  string
+	widthMode     string
 	groupBy       string
 	maxIssues     int
 	verbose       bool
@@ -83,6 +86,14 @@ func parseArgs(args []string) (*cliOptions, error) {
 			opt.colorMode = args[i]
 		case strings.HasPrefix(a, "--color="):
 			opt.colorMode = strings.TrimPrefix(a, "--color=")
+		case a == "--width":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --width 缺少值")
+			}
+			i++
+			opt.widthMode = args[i]
+		case strings.HasPrefix(a, "--width="):
+			opt.widthMode = strings.TrimPrefix(a, "--width=")
 		case a == "--progress":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("参数 --progress 缺少值")
@@ -217,6 +228,12 @@ func parseArgs(args []string) (*cliOptions, error) {
 	if opt.colorMode != "" && opt.colorMode != "auto" && opt.colorMode != "always" && opt.colorMode != "never" {
 		return nil, fmt.Errorf("参数 --color 仅支持 auto、always 或 never，收到 %q", opt.colorMode)
 	}
+	if opt.widthMode != "" && !strings.EqualFold(opt.widthMode, "auto") {
+		n, err := strconv.Atoi(opt.widthMode)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("参数 --width 仅支持 auto 或正整数，收到 %q", opt.widthMode)
+		}
+	}
 	if opt.progressMode != "" && opt.progressMode != "auto" && opt.progressMode != "tty" && opt.progressMode != "plain" && opt.progressMode != "none" {
 		return nil, fmt.Errorf("参数 --progress 仅支持 auto、tty、plain 或 none，收到 %q", opt.progressMode)
 	}
@@ -248,12 +265,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if opt.showHelp || len(opt.positions) == 0 {
 		usage := usageText()
 		if opt.showHelp {
-			fmt.Fprint(stdout, usage)
+			pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+			fmt.Fprint(stdout, colorizeUsage(usage, pal))
 			return 0
 		}
-		fmt.Fprint(stderr, usage)
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stderr))
+		fmt.Fprint(stderr, colorizeUsage(usage, pal))
 		return 2
 	}
+	commandColorMode = opt.colorMode
 	cmd := opt.positions[0]
 	rest := opt.positions[1:]
 	switch cmd {
@@ -307,6 +327,7 @@ func usageText() string {
   --color auto|always|never  文本颜色（默认 auto，遵循 NO_COLOR/FORCE_COLOR/CI）
   --progress auto|tty|plain|none  串行进度输出（默认 auto；JSON 模式始终关闭）
   --group-by rule|file|kind   诊断分组方式（默认 rule）
+  --width auto|N     文本排版宽度（默认 auto，读取终端宽度，回退 100）
   --max-issues <N>   最多显示的诊断条数（0 表示不截断）
   --verbose          实时逐条输出诊断并取消截断
   --quiet            仅输出错误/故障与最终摘要
@@ -339,6 +360,9 @@ func usageText() string {
 }
 
 // writeCommandError 按输出格式写出命令级错误并返回给定退出码。
+// commandColorMode 保存已解析的 --color 配置，供命令级错误输出复用。
+var commandColorMode string
+
 func writeCommandError(format string, stdout, stderr io.Writer, msg string, code int) int {
 	if format == "json" {
 		obj := struct {
@@ -352,6 +376,41 @@ func writeCommandError(format string, stdout, stderr io.Writer, msg string, code
 		_ = enc.Encode(obj)
 		return code
 	}
-	fmt.Fprintf(stderr, "错误: %s\n", msg)
+	pal := console.NewPalette(console.ResolveColor(commandColorMode, stderr))
+	fmt.Fprintf(stderr, "%s %s\n", pal.Red("错误:"), msg)
 	return code
+}
+
+// colorizeUsage 为帮助文本添加章节、命令与参数颜色。
+func colorizeUsage(text string, pal console.Palette) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		trim := strings.TrimSpace(line)
+		switch {
+		case i == 0 && strings.HasPrefix(trim, "yofut "):
+			lines[i] = pal.Bold(pal.Cyan(line))
+		case strings.HasSuffix(trim, ":") && !strings.HasPrefix(trim, "-"):
+			lines[i] = pal.Bold(pal.Cyan(line))
+		case strings.HasPrefix(trim, "退出码:"):
+			lines[i] = pal.Dim(line)
+		case strings.HasPrefix(line, "  ") && trim != "":
+			// 两列布局：左侧参数/命令名加深色，右侧说明保持原文。
+			body := line[2:]
+			idx := strings.Index(body, "  ")
+			if idx > 0 {
+				name := strings.TrimSpace(body[:idx])
+				rest := body[idx:]
+				colored := name
+				if strings.HasPrefix(name, "-") {
+					colored = pal.Yellow(name)
+				} else {
+					colored = pal.Green(name)
+				}
+				lines[i] = "  " + colored + rest
+			} else if strings.HasPrefix(trim, "--") {
+				lines[i] = pal.Yellow(line)
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
 }

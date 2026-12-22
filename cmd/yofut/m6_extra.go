@@ -16,6 +16,7 @@ import (
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/compat"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/console"
 	"github.com/YoFut/Standards/internal/runner"
 )
 
@@ -202,9 +203,10 @@ func runLockM6(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 		}{Schema: 1, Updated: true, Diff: diffs}
 		return writeJSON(stdout, stderr, obj)
 	}
-	fmt.Fprintf(stdout, "已更新 %s（策略 %s），差异如下：\n", config.LockFileName, strategy)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	fmt.Fprintf(stdout, "%s 已更新 %s（策略 %s），差异如下：\n", pal.Green("✔"), pal.Cyan(config.LockFileName), pal.Magenta(strategy))
 	for _, d := range diffs {
-		fmt.Fprintf(stdout, "  - %s\n", d)
+		fmt.Fprintf(stdout, "  %s %s\n", pal.Yellow("-"), d)
 	}
 	return 0
 }
@@ -230,8 +232,9 @@ func cmdCompatibility(opt *cliOptions, rest []string, stdout, stderr io.Writer) 
 				AdapterDigest string `json:"adapterDigest"`
 			}{Schema: 1, OK: true, AdapterDigest: compat.AdapterDigest(targets)})
 		}
-		fmt.Fprintf(stdout, "兼容目标矩阵有效：工具 %d 个，平台 %s，适配器摘要 %s\n",
-			len(targets.Tools), strings.Join(targets.Platforms, "、"), compat.AdapterDigest(targets))
+		pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+		fmt.Fprintf(stdout, "%s 兼容目标矩阵有效：工具 %d 个，平台 %s，适配器摘要 %s\n",
+			pal.Green("✔"), len(targets.Tools), pal.Cyan(strings.Join(targets.Platforms, "、")), pal.Dim(compat.AdapterDigest(targets)))
 		return 0
 	case "matrix":
 		var obs []compat.Observation
