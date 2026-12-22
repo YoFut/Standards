@@ -38,6 +38,11 @@ type rawEngineDiag struct {
 //
 // 返回：去重后的诊断与所有包加载、类型检查或分析器故障。
 func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules []planRule) ([]rawEngineDiag, []report.Failure) {
+	return analyzeGoAt(ctx, root, matchedGo, rules, "")
+}
+
+// analyzeGoAt 使用指定 go 可执行文件所在目录执行包加载，避免依赖不明确的 PATH 顺序。
+func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rules []planRule, goBin string) ([]rawEngineDiag, []report.Failure) {
 	var failures []report.Failure
 	failSeen := map[string]bool{}
 	addFailure := func(kind, ruleID, p, msg string) {
@@ -78,7 +83,7 @@ func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules 
 			packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo |
 			packages.NeedTypesSizes | packages.NeedImports,
 		Dir:     root,
-		Env:     offlineEnv(),
+		Env:     offlineEnvFor(goBin),
 		Tests:   true,
 		Context: ctx,
 	}
@@ -186,10 +191,29 @@ type catalogRuleRef struct {
 
 // offlineEnv 构造默认离线环境，禁止工具链下载与工作区干扰。
 func offlineEnv() []string {
+	return offlineEnvFor("")
+}
+
+// offlineEnvFor 在隔离环境中固定 Go 可执行文件目录并禁止下载、工作区与外部代理。
+func offlineEnvFor(goBin string) []string {
 	env := os.Environ()
 	env = setEnv(env, "GOPROXY", "off")
 	env = setEnv(env, "GOTOOLCHAIN", "local")
 	env = setEnv(env, "GOWORK", "off")
+	env = setEnv(env, "GOFLAGS", "-mod=readonly")
+	if goBin != "" {
+		dir := filepath.Dir(goBin)
+		cur := ""
+		for _, kv := range env {
+			if strings.HasPrefix(kv, "PATH=") || strings.HasPrefix(kv, "Path=") {
+				cur = kv[strings.IndexByte(kv, '=')+1:]
+				break
+			}
+		}
+		if cur != "" {
+			env = setEnv(env, "PATH", dir+string(os.PathListSeparator)+cur)
+		}
+	}
 	return env
 }
 

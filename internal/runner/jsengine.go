@@ -271,7 +271,7 @@ func analyzeJS(ctx context.Context, root string, opt Options, matched []config.F
 	for _, f := range matched {
 		ext := strings.ToLower(filepath.Ext(f.Rel))
 		switch ext {
-		case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue":
+		case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
 			files = append(files, f)
 		}
 	}
@@ -306,7 +306,7 @@ func analyzeJS(ctx context.Context, root string, opt Options, matched []config.F
 			}
 			continue
 		}
-		units = append(units, jsUnit{rel: f.Rel, data: data, isTS: ext == ".ts" || ext == ".tsx", script: data, baseLine: 1, js: newJSSource(data)})
+		units = append(units, jsUnit{rel: f.Rel, data: data, isTS: ext == ".ts" || ext == ".tsx" || ext == ".mts" || ext == ".cts", script: data, baseLine: 1, js: newJSSource(data)})
 	}
 	addDiag := func(ruleID, rel string, line, col int, symbol string) {
 		if line < 1 {
@@ -318,6 +318,43 @@ func analyzeJS(ctx context.Context, root string, opt Options, matched []config.F
 		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol})
 	}
 
+	if pr, ok := byCheck["local.js.deny-call"]; ok {
+		symbols, err := pr.Rule.Symbols()
+		names := map[string]bool{}
+		valid := err == nil && len(symbols) > 0 && len(pr.Rule.Params) == 1
+		for _, symbol := range symbols {
+			if !directJSSymbol.MatchString(symbol) {
+				valid = false
+			}
+			names[symbol] = true
+		}
+		if !valid {
+			res.Failures = append(res.Failures, report.Failure{Kind: "config", Rule: pr.Rule.ID, Message: "params 仅允许非空 symbols 列表，格式为函数或对象.方法"})
+		} else {
+			for _, u := range units {
+				if pr.Rule.Scope == "production" && productionTestFile(u.rel) {
+					continue
+				}
+				toks := u.js.Tokens
+				for _, call := range findJSCalls(toks) {
+					start, name := call.NameIdx, call.Name
+					if call.Receiver != "" {
+						start = call.RecvIdx
+						name = call.Receiver + "." + name
+					}
+					if start > 0 && (toks[start-1].Lit == "." || toks[start-1].Lit == "?.") {
+						continue
+					}
+					if call.RParen+1 < len(toks) && toks[call.RParen+1].Lit == "{" {
+						continue
+					}
+					if names[name] {
+						addDiag(pr.Rule.ID, u.rel, toks[start].Line+u.baseLine-1, toks[start].Col, name)
+					}
+				}
+			}
+		}
+	}
 	if pr, ok := byCheck["ts.config"]; ok {
 		runTSConfigRule(root, pr, units, &res)
 	}
@@ -545,6 +582,13 @@ func analyzeJS(ctx context.Context, root string, opt Options, matched []config.F
 	}
 	if pr, ok := byCheck["node.lockfile-install"]; ok {
 		runNodeLockfileInstall(root, matched, pr, &res)
+	}
+	res.Evidence = append(res.Evidence, report.Evidence{
+		Engine: "js.ast", Kind: "builtin", Level: "syntax", Source: "内置 JS/TS/JSX/TSX/Vue 词法与模板分析",
+		Detail: "基础语法/结构证据；不替代 tsc/vue-tsc 类型检查",
+	})
+	if opt.analysisMode() != "basic" {
+		res = runJSNative(ctx, root, opt, res, byCheck, matched)
 	}
 	return res
 }
@@ -1068,3 +1112,6 @@ var (
 	_ = strconv.Itoa
 	_ = os.ReadDir
 )
+
+// 仅匹配直接调用的词法名称，不推断别名或对象身份。
+var directJSSymbol = regexp.MustCompile(`^[a-zA-Z_$][a-zA-Z0-9_$]*(\.[a-zA-Z_$][a-zA-Z0-9_$]*)?$`)

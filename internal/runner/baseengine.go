@@ -24,6 +24,9 @@ type engineResult struct {
 	Failures      []report.Failure
 	Tools         []report.Tool
 	NotApplicable map[string]string
+	Evidence      []report.Evidence
+	Capabilities  []report.Capability
+	Resolution    []report.ResolutionEntry
 }
 
 // analyzeBase 执行 base.policy 引擎的基础策略规则。
@@ -420,10 +423,13 @@ func runBaseSensitiveOutput(root string, matched []config.File, pr planRule, res
 	logFuncs := map[string]bool{
 		"Print": true, "Printf": true, "Println": true, "Fprint": true, "Fprintf": true, "Fprintln": true,
 		"Error": true, "Errorf": true, "Info": true, "Infof": true, "Warn": true, "Warnf": true,
-		"Debug": true, "Debugf": true, "Fatal": true, "Fatalf": true, "Sprint": true, "Sprintf": true,
-		"sprintf": true, "printf": true, "log": true,
+		"Debug": true, "Debugf": true, "Fatal": true, "Fatalf": true,
+		"printf": true, "log": true,
 	}
 	for _, f := range matched {
+		if pr.Rule.Scope == "production" && productionTestFile(f.Rel) {
+			continue
+		}
 		data, exists, err := safeReadRootFile(root, f.Rel)
 		if err != nil {
 			res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: err.Error()})
@@ -618,4 +624,18 @@ func isConfigLikeFile(rel string) bool {
 	}
 	base := filepath.Base(lower)
 	return strings.HasPrefix(base, ".env") || base == "dockerfile" || base == "makefile"
+}
+
+// 仅匹配工具链约定的测试文件名，不按目录中的 test 子串排除。
+func productionTestFile(rel string) bool {
+	name := filepath.Base(rel)
+	if strings.HasSuffix(name, "_test.go") {
+		return true
+	}
+	switch filepath.Ext(name) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue":
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		return strings.HasSuffix(stem, ".spec") || strings.HasSuffix(stem, ".test")
+	}
+	return false
 }

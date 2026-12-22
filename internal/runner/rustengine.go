@@ -2,18 +2,13 @@
 package runner
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
@@ -68,9 +63,13 @@ func analyzeRust(ctx context.Context, root string, opt Options, matched []config
 			rsFiles = append(rsFiles, f)
 		}
 	}
-	// 词法级规则与补充检查。
+	// 词法/语法级基础规则（basic 与 auto/native 均执行）。
+	res.Evidence = append(res.Evidence, report.Evidence{
+		Engine: "rust.diag", Kind: "builtin", Level: "syntax", Source: "内置 Rust 词法与模式分析",
+		Detail: "基础语法/模式证据；完整借用、类型与跨 crate 语义依赖 Clippy",
+	})
 	for _, f := range rsFiles {
-		if isRustTestPath(f.Rel) {
+		if isRustTestPath(f.Rel) || cfgTestModule(root, f.Rel) {
 			continue
 		}
 		data, exists, err := safeReadRootFile(root, f.Rel)
@@ -81,20 +80,62 @@ func analyzeRust(ctx context.Context, root string, opt Options, matched []config
 		if !exists {
 			continue
 		}
-		// RS003：纯业务模块含 unsafe（FFI 模块豁免）。
+		// RS003：纯业务模块含 unsafe（FFI 模块豁免；前序 SAFETY 说明豁免）。
 		if pr, ok := byCheck["rust.unsafe-module"]; ok {
 			if !isRustFFIPath(f.Rel) {
 				for _, pos := range rustFindUnsafeKeywords(data) {
-					if rustLineInTestScope(data, pos.line) {
+					if rustLineInTestScope(data, pos.line) || rustHasSafetyComment(data, pos.line) {
 						continue
 					}
 					add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
 				}
 			}
 		}
-		// RS001 补充 unwrap_err/expect_err 检查。
+		// RS004：unsafe 缺少安全说明/契约。
+		if pr, ok := byCheck["rust.unsafe-doc"]; ok {
+			for _, pos := range rustFindUnsafeKeywords(data) {
+				if rustLineInTestScope(data, pos.line) || rustHasSafetyComment(data, pos.line) {
+					continue
+				}
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
+			}
+		}
+		// RS001：unwrap/expect 系列。
 		if pr, ok := byCheck["rust.unwrap"]; ok {
-			for _, pos := range rustFindMethodCalls(data, []string{"unwrap_err", "expect_err"}) {
+			for _, pos := range rustFindMethodCalls(data, []string{"unwrap", "expect", "unwrap_err", "expect_err"}) {
+				if rustLineInTestScope(data, pos.line) {
+					continue
+				}
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
+			}
+		}
+		// RS002：panic/todo/unimplemented/unreachable 宏。
+		if pr, ok := byCheck["rust.panic-macros"]; ok {
+			for _, pos := range rustFindMacroCalls(data, []string{"panic", "todo", "unimplemented", "unreachable"}) {
+				if rustLineInTestScope(data, pos.line) {
+					continue
+				}
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
+			}
+		}
+		// RS005：FFI 导出函数使用非 FFI 安全类型。
+		if pr, ok := byCheck["rust.ffi-types"]; ok {
+			for _, pos := range rustFindUnsafeFFITypes(data) {
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
+			}
+		}
+		// RS006：索引/切片模式。
+		if pr, ok := byCheck["rust.indexing"]; ok {
+			for _, pos := range rustFindIndexing(data) {
+				if rustLineInTestScope(data, pos.line) {
+					continue
+				}
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
+			}
+		}
+		// RS007：未检查算术运算。
+		if pr, ok := byCheck["rust.arithmetic"]; ok {
+			for _, pos := range rustFindArithmetic(data) {
 				if rustLineInTestScope(data, pos.line) {
 					continue
 				}
@@ -111,177 +152,21 @@ func analyzeRust(ctx context.Context, root string, opt Options, matched []config
 				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
 			}
 		}
-	}
-	// 外部 clippy/rustc 诊断。
-	needClippy := false
-	for _, pr := range rules {
-		if pr.Rule.Check != "rust.unsafe-module" {
-			needClippy = true
-		}
-	}
-	if !needClippy {
-		return res
-	}
-	tools, toolErr := ProbeTools(map[string]bool{"rustc": true, "cargo": true, "clippy": true})
-	if toolErr != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: toolErr.Error()})
-		return res
-	}
-	for _, t := range tools {
-		res.Tools = append(res.Tools, report.Tool{Name: t.Name, Version: t.Version, Digest: t.Digest})
-	}
-	cargoData, exists, err := safeReadRootFile(root, "Cargo.toml")
-	if err != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: "Cargo.toml", Message: err.Error()})
-		return res
-	}
-	if !exists {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: "Cargo.toml", Message: "未找到 Cargo.toml，无法执行 Rust 检查"})
-		return res
-	}
-	_ = cargoData
-	workDir, cleanup, copyErr := copyRustProject(root)
-	if copyErr != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "准备隔离 Rust 构建目录失败: " + copyErr.Error()})
-		return res
-	}
-	defer cleanup()
-	targetDir, err := os.MkdirTemp("", "yofut-cargo-target-")
-	if err != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "创建 Cargo 目标缓存失败: " + err.Error()})
-		return res
-	}
-	defer os.RemoveAll(targetDir)
-
-	lintArgs := []string{
-		"-W", "clippy::unwrap_used", "-W", "clippy::expect_used",
-		"-W", "clippy::panic", "-W", "clippy::todo", "-W", "clippy::unimplemented", "-W", "clippy::unreachable",
-		"-W", "clippy::undocumented_unsafe_blocks", "-W", "clippy::missing_safety_doc",
-		"-W", "unsafe_op_in_unsafe_fn", "-W", "improper_ctypes", "-W", "improper_ctypes_definitions",
-		"-W", "clippy::indexing_slicing",
-		"-W", "clippy::arithmetic_side_effects", "-W", "clippy::cast_possible_truncation", "-W", "clippy::cast_sign_loss",
-		"-W", "clippy::large_stack_arrays",
-		"-W", "unused_must_use", "-W", "static_mut_refs",
-	}
-	args := []string{"clippy", "--offline", "--quiet", "--message-format=json", "--no-deps", "--"}
-	args = append(args, lintArgs...)
-	runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(runCtx, "cargo", args...)
-	cmd.Dir = workDir
-	env := os.Environ()
-	env = setEnv(env, "CARGO_TARGET_DIR", targetDir)
-	env = setEnv(env, "CARGO_NET_OFFLINE", "true")
-	env = setEnv(env, "RUST_BACKTRACE", "0")
-	cmd.Env = env
-	stdout, err := cmd.StdoutPipe()
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "启动 cargo clippy 失败: " + err.Error()})
-		return res
-	}
-	type clippySpan struct {
-		FileName    string `json:"file_name"`
-		LineStart   int    `json:"line_start"`
-		ColumnStart int    `json:"column_start"`
-		IsPrimary   bool   `json:"is_primary"`
-	}
-	type clippyCode struct {
-		Code string `json:"code"`
-	}
-	type clippyMsg struct {
-		Level   string       `json:"level"`
-		Code    *clippyCode  `json:"code"`
-		Message string       `json:"message"`
-		Spans   []clippySpan `json:"spans"`
-	}
-	type clippyLine struct {
-		Reason  string    `json:"reason"`
-		Message clippyMsg `json:"message"`
-	}
-	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	sawError := false
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || !strings.HasPrefix(line, "{") {
-			continue
-		}
-		var rec clippyLine
-		if err := json.Unmarshal([]byte(line), &rec); err != nil || rec.Reason != "compiler-message" {
-			continue
-		}
-		if rec.Message.Level == "error" {
-			sawError = true
-			// 真正的编译错误一律作为故障保留，不能转成普通告警。
-			code := ""
-			if rec.Message.Code != nil {
-				code = rec.Message.Code.Code
-			}
-			if code == "" || strings.HasPrefix(code, "rustc") || strings.HasPrefix(code, "E") {
-				file := ""
-				lineNo := 1
-				if len(rec.Message.Spans) > 0 {
-					file = filepath.ToSlash(rec.Message.Spans[0].FileName)
-					lineNo = rec.Message.Spans[0].LineStart
+		// RS009：must_use 结果被丢弃或 static mut 引用。
+		if pr, ok := byCheck["rust.must-use-static-mut"]; ok {
+			for _, pos := range rustFindDroppedMustUse(data) {
+				if rustLineInTestScope(data, pos.line) {
+					continue
 				}
-				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: file,
-					Message: fmt.Sprintf("Rust 编译失败 %s:%d: %s", file, lineNo, truncateText(rec.Message.Message, 240))})
+				add(pr.Rule.ID, f.Rel, pos.line, pos.col, "")
 			}
 		}
-		code := ""
-		if rec.Message.Code != nil {
-			code = rec.Message.Code.Code
-		}
-		checkID, ok := rustLintToCheck[code]
-		if !ok {
-			continue
-		}
-		pr, selected := byCheck[checkID]
-		if !selected {
-			continue
-		}
-		span := clippySpan{}
-		foundSpan := false
-		for _, sp := range rec.Message.Spans {
-			if sp.IsPrimary {
-				span = sp
-				foundSpan = true
-				break
-			}
-		}
-		if !foundSpan && len(rec.Message.Spans) > 0 {
-			span = rec.Message.Spans[0]
-			foundSpan = true
-		}
-		if !foundSpan {
-			continue
-		}
-		rel := filepath.ToSlash(span.FileName)
-		// 诊断路径可能来自隔离副本；统一转为相对路径。
-		if filepath.IsAbs(rel) {
-			if r, rerr := filepath.Rel(workDir, filepath.FromSlash(rel)); rerr == nil {
-				rel = filepath.ToSlash(r)
-			}
-		}
-		rel = strings.TrimPrefix(rel, "./")
-		if isRustTestPath(rel) {
-			continue
-		}
-		// 过滤内联 #[cfg(test)] 范围。
-		if data, ok, rerr := safeReadRootFile(root, rel); rerr == nil && ok && rustLineInTestScope(data, span.LineStart) {
-			continue
-		}
-		add(pr.Rule.ID, rel, span.LineStart, span.ColumnStart, "")
 	}
-	if scanErr := scanner.Err(); scanErr != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "读取 cargo clippy 输出失败: " + scanErr.Error()})
+	// 外部 clippy/rustc 诊断：basic 零外部进程；auto 可选增强；native 强制能力。
+	if opt.analysisMode() == "basic" {
+		return res
 	}
-	if waitErr := cmd.Wait(); waitErr != nil && !sawError {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "cargo clippy 执行失败: " + waitErr.Error()})
-	}
-	_ = exists
-	return res
+	return runRustNative(ctx, root, opt, res, byCheck, rsFiles)
 }
 
 // isRustTestPath 判断是否位于测试目录或测试文件名。
@@ -578,80 +463,74 @@ func rustFindLargeArrays(src []byte, limit int) []rustTokenPos {
 	return out
 }
 
-// copyRustProject 将 Rust 项目必要文件复制到临时目录，避免写入被检仓库。
+// copyRustProject 将 Rust 项目目录（含 workspace 成员）复制到隔离临时目录，排除构建缓存与版本库。
 func copyRustProject(root string) (string, func(), error) {
 	dst, err := os.MkdirTemp("", "yofut-rust-copy-")
 	if err != nil {
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dst) }
-	copyFile := func(rel string) error {
-		srcPath := filepath.Join(root, filepath.FromSlash(rel))
-		info, err := os.Lstat(srcPath)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
+	skip := map[string]bool{".git": true, "target": true, "node_modules": true, ".yofut": true, ".pio": true, "dist": true, "build": true}
+	err = filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+		if werr != nil {
+			return werr
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+		if p == root {
 			return nil
 		}
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return err
+		if d.IsDir() && skip[d.Name()] {
+			return filepath.SkipDir
 		}
-		target := filepath.Join(dst, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return err
+		info, lerr := os.Lstat(p)
+		if lerr != nil {
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		if merr := os.MkdirAll(filepath.Dir(target), 0o755); merr != nil {
+			return merr
 		}
 		return os.WriteFile(target, data, 0o644)
-	}
-	for _, rel := range []string{"Cargo.toml", "Cargo.lock", "build.rs"} {
-		if err := copyFile(rel); err != nil {
-			cleanup()
-			return "", nil, err
-		}
-	}
-	for _, dir := range []string{"src", "tests", "benches", "examples"} {
-		srcDir := filepath.Join(root, dir)
-		if st, err := os.Stat(srcDir); err != nil || !st.IsDir() {
-			continue
-		}
-		err := filepath.WalkDir(srcDir, func(p string, d os.DirEntry, werr error) error {
-			if werr != nil {
-				return werr
-			}
-			if p == srcDir {
-				return nil
-			}
-			info, lerr := os.Lstat(p)
-			if lerr != nil {
-				return lerr
-			}
-			if info.Mode()&os.ModeSymlink != 0 {
-				if d.IsDir() {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			rel, _ := filepath.Rel(root, p)
-			if d.IsDir() {
-				return os.MkdirAll(filepath.Join(dst, rel), 0o755)
-			}
-			data, rerr := os.ReadFile(p)
-			if rerr != nil {
-				return rerr
-			}
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(dst, rel)), 0o755); err != nil {
-				return err
-			}
-			return os.WriteFile(filepath.Join(dst, rel), data, 0o644)
-		})
-		if err != nil {
-			cleanup()
-			return "", nil, err
-		}
+	})
+	if err != nil {
+		cleanup()
+		return "", nil, err
 	}
 	return dst, cleanup, nil
+}
+
+// 仅排除父模块明确声明为 cfg(test) 的外部 tests.rs，不能只看文件名。
+var testModuleDecl = regexp.MustCompile(`(?m)^[ 	]*#\[cfg\(test\)\]\s*mod\s+tests\s*;`)
+
+func cfgTestModule(root, rel string) bool {
+	if filepath.Base(rel) != "tests.rs" {
+		return false
+	}
+	dir := filepath.Dir(rel)
+	for _, parent := range []string{filepath.Join(dir, "mod.rs"), filepath.Join(dir, "lib.rs"), filepath.Join(dir, "main.rs"), dir + ".rs"} {
+		data, ok, err := safeReadRootFile(root, filepath.ToSlash(parent))
+		if err == nil && ok && testModuleDecl.Match(data) {
+			return true
+		}
+	}
+	return false
 }

@@ -200,7 +200,13 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 	for _, pr := range rules {
 		byCheck[pr.Rule.Check] = pr
 	}
+	cSeen := map[string]bool{}
 	add := func(ruleID, rel string, line, col int) {
+		key := ruleID + "|" + rel + "|" + itoa(line)
+		if cSeen[key] {
+			return
+		}
+		cSeen[key] = true
 		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col})
 	}
 	need := func(check string) (planRule, bool) {
@@ -228,33 +234,111 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 		}
 	}
 
-	// GCC 诊断规则：C003/C004/C005。
-	if _, ok3 := need("c.dynamic-stack"); ok3 || func() bool { _, ok4 := need("c.format-return"); _, ok5 := need("c.conversion"); return ok4 || ok5 }() {
-		ruleC3, _ := need("c.dynamic-stack")
-		ruleC4, ok4 := need("c.format-return")
-		ruleC5, ok5 := need("c.conversion")
-		tool, toolErr := ProbeTools(map[string]bool{"gcc": true})
-		if toolErr != nil {
-			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: toolErr.Error()})
+	// GCC 诊断规则：C003/C004/C005。basic 模式不启动任何外部进程。
+	mode := opt.analysisMode()
+	gccRan := false
+	res.Evidence = append(res.Evidence, report.Evidence{
+		Engine: "c.ast", Kind: "builtin", Level: "syntax", Source: "内置 C/C++ 词法与结构分析",
+		Detail: "基础词法/结构证据；不推断 ABI、栈深或链接布局",
+	})
+	needGCC := false
+	var ok3 bool
+	var ruleC3, ruleC4, ruleC5 planRule
+	if pr, ok := need("c.dynamic-stack"); ok {
+		needGCC, ruleC3, ok3 = true, pr, true
+	}
+	var ok4, ok5 bool
+	if pr, ok := need("c.format-return"); ok {
+		needGCC, ruleC4, ok4 = true, pr, true
+	}
+	if pr, ok := need("c.conversion"); ok {
+		needGCC, ruleC5, ok5 = true, pr, true
+	}
+	if mode != "basic" && needGCC {
+		gccPath, gccVersion, gccDigest := "", "", ""
+		unavailable := ""
+		if ts, ok := opt.toolSelection("gcc"); ok {
+			if ts.Available {
+				gccPath, gccVersion, gccDigest = ts.Path, ts.Version, ts.Digest
+			} else {
+				unavailable = ts.Reason
+			}
 		} else {
-			res.Tools = append(res.Tools, report.Tool{Name: "gcc", Version: tool[0].Version, Digest: tool[0].Digest})
+			tool, toolErr := ProbeTools(map[string]bool{"gcc": true})
+			if toolErr != nil {
+				unavailable = toolErr.Error()
+			} else {
+				gccPath, gccVersion, gccDigest = tool[0].Path, tool[0].Version, tool[0].Digest
+			}
+		}
+		if unavailable != "" {
+			// 即使宿主 GCC 不可用，也先解析编译数据库/PlatformIO 以报告目标工具根因。
+			targetMissing := map[string]int{}
+			hostNeeded := 0
 			for _, f := range gccFiles {
-				args := []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
-					"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
-				ext := strings.ToLower(filepath.Ext(f.Rel))
-				compiler := "gcc"
-				if ext == ".cc" || ext == ".cpp" || ext == ".cxx" {
-					compiler = "g++"
+				plan, perr := buildCCompilePlan(root, f.Rel, "")
+				if perr != nil {
+					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: perr.Error(), ReasonCode: "config_error"})
+					continue
 				}
-				if compiler == "g++" {
-					// 记录 g++ 作为同一工具链时的版本。
-					if info, err := probeExternalTool("gcc"); err == nil {
-						_ = info
+				if plan.SkipReason != "" || plan.Tool != "gcc" {
+					toolName := plan.Tool
+					if toolName == "" {
+						toolName = "gcc"
 					}
+					targetMissing[toolName]++
+				} else {
+					hostNeeded++
+				}
+			}
+			toolNames := make([]string, 0, len(targetMissing))
+			for t := range targetMissing {
+				toolNames = append(toolNames, t)
+			}
+			sort.Strings(toolNames)
+			for _, t := range toolNames {
+				msg := fmt.Sprintf("缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", t, targetMissing[t])
+				if mode == "native" {
+					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: msg, ReasonCode: "tool_not_installed"})
+				} else {
+					res.Capabilities = append(res.Capabilities, report.Capability{Tool: t, Name: "gcc/syntax-only", Installed: false, Available: false, Optional: true, Reason: msg})
+				}
+			}
+			if hostNeeded > 0 || len(targetMissing) == 0 {
+				res.Capabilities = append(res.Capabilities, report.Capability{
+					Tool: "gcc", Name: "gcc/syntax-only", Installed: false, Available: false, Optional: mode != "native",
+					Reason: unavailable,
+				})
+				if mode == "native" {
+					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "原生 C/C++ 编译器不可用: " + unavailable, ReasonCode: "tool_not_installed"})
+				}
+			}
+		} else {
+			res.Tools = append(res.Tools, report.Tool{Name: "gcc", Version: gccVersion, Digest: gccDigest})
+			res.Capabilities = append(res.Capabilities, report.Capability{
+				Tool: "gcc", Name: "gcc/syntax-only", Installed: true, Available: true,
+				Version: gccVersion, Digest: gccDigest, Source: "PATH",
+			})
+			gccRan = true
+			missingTools := map[string]int{}
+			for _, f := range gccFiles {
+				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath)
+				if planErr != nil {
+					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: planErr.Error(), ReasonCode: "config_error"})
+					continue
+				}
+				if plan.SkipReason != "" {
+					res.Capabilities = append(res.Capabilities, report.Capability{
+						Tool: plan.Tool, Name: "gcc/syntax-only", Installed: false, Available: false, Optional: mode != "native",
+						Reason: plan.SkipReason,
+					})
+					missingTools[plan.Tool]++
+					continue
 				}
 				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				cmd := exec.CommandContext(runCtx, compiler, append(args, f.Rel)...)
+				cmd := exec.CommandContext(runCtx, plan.CompilerPath, append(plan.Args, f.Rel)...)
 				cmd.Dir = root
+				cmd.Env = sanitizedToolEnv()
 				out, runErr := cmd.CombinedOutput()
 				cancel()
 				diags := parseGCCDiagnostics(string(out), f.Rel)
@@ -275,10 +359,9 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 					}
 				}
 				if runErr != nil {
-					// 只有真实 error 级别编译失败才构成工具/编译故障；warnings 不触发。
 					hasError := false
 					for _, d := range diags {
-						if d.severity == "error" {
+						if d.severity == "error" || d.severity == "fatal error" {
 							hasError = true
 							res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: d.path, Message: fmt.Sprintf("原生编译失败 %s:%d:%d: %s", d.path, d.line, d.col, d.message)})
 						}
@@ -288,6 +371,23 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 					}
 				}
 			}
+			// 缺失目标工具按根因汇总并附受影响文件数。
+			toolNames := make([]string, 0, len(missingTools))
+			for t := range missingTools {
+				toolNames = append(toolNames, t)
+			}
+			sort.Strings(toolNames)
+			for _, t := range toolNames {
+				msg := fmt.Sprintf("缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", t, missingTools[t])
+				if mode == "native" {
+					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: msg, ReasonCode: "tool_not_installed"})
+				} else {
+					res.Capabilities = append(res.Capabilities, report.Capability{Tool: t, Name: "gcc/syntax-only", Installed: false, Available: false, Optional: true, Reason: msg})
+				}
+			}
+			res.Evidence = append(res.Evidence, report.Evidence{
+				Engine: "c.ast", Kind: "native", Level: "compiler-diagnostics", Source: "gcc/g++ -fsyntax-only", Native: true,
+			})
 		}
 	}
 
@@ -383,6 +483,47 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				}
 			}
 		}
+		if !gccRan {
+			// 基础模式 C003：动态变长数组声明。
+			if pr, ok := need("c.dynamic-stack"); ok {
+				typeW := map[string]bool{"int": true, "char": true, "short": true, "long": true, "float": true, "double": true, "unsigned": true, "signed": true, "size_t": true, "uint8_t": true, "uint16_t": true, "uint32_t": true, "int8_t": true, "int16_t": true, "int32_t": true}
+				for i := 0; i+4 < len(toks); i++ {
+					if toks[i].Kind == "ident" && typeW[toks[i].Lit] &&
+						toks[i+1].Kind == "ident" && toks[i+2].Lit == "[" && toks[i+3].Kind == "ident" && toks[i+4].Lit == "]" {
+						add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
+					}
+				}
+			}
+			// 基础模式 C004：可变格式串。
+			if pr, ok := need("c.format-return"); ok {
+				formatArgIndex := map[string]int{"printf": 0, "vprintf": 0, "fprintf": 1, "sprintf": 1, "snprintf": 2, "vfprintf": 1, "vsprintf": 1, "vsnprintf": 2}
+				for i := 0; i+1 < len(toks); i++ {
+					if toks[i].Kind != "ident" {
+						continue
+					}
+					idx, isFmt := formatArgIndex[toks[i].Lit]
+					if !isFmt || toks[i+1].Lit != "(" || isMemberAccess(toks, i) || declared[toks[i].Lit] {
+						continue
+					}
+					// 提取第 idx 个参数的首个记号。
+					arg := 0
+					j := i + 2
+					for j < len(toks) && arg < idx {
+						if toks[j].Lit == "," {
+							arg++
+						} else if toks[j].Lit == ")" {
+							break
+						}
+						j++
+					}
+					if arg == idx && j < len(toks) && toks[j].Lit != ")" && toks[j].Lit != "," {
+						if toks[j].Kind != "string" {
+							add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
+						}
+					}
+				}
+			}
+		}
 		if isCpp {
 			// CPP001 异常与 RTTI。
 			if pr, ok := need("cpp.exceptions-rtti"); ok {
@@ -471,6 +612,21 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 					}
 				}
 			}
+		}
+	}
+
+	// 未运行编译器时（basic 或工具缺失）提供 C005 的语法级基础证据。
+	if !gccRan && ok5 {
+		for _, f := range cFiles {
+			ext := strings.ToLower(filepath.Ext(f.Rel))
+			if ext != ".c" && ext != ".cc" && ext != ".cpp" && ext != ".cxx" {
+				continue
+			}
+			data, exists, err := safeReadRootFile(root, f.Rel)
+			if err != nil || !exists {
+				continue
+			}
+			checkCNarrowingBasic(ruleC5.Rule.ID, f.Rel, data, add)
 		}
 	}
 

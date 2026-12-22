@@ -22,19 +22,29 @@ import (
 
 // Options 表示一次检查执行所需的不可变输入。
 type Options struct {
-	Root      string
-	Config    *config.Config
-	Selection *catalog.Selection
-	Mode      string
+	Root         string
+	Config       *config.Config
+	Selection    *catalog.Selection
+	Mode         string
+	AnalysisMode string
+	Project      string
+	Target       string
+	Kind         string
+	SingleFile   string
+	// ToolSelections 保存由上层统一计划解析并批准的外部工具；键为工具名。
+	ToolSelections map[string]ToolSelection
 }
 
 // Result 表示一次检查产生的全部结果。
 type Result struct {
-	Diagnostics []report.Diagnostic
-	Coverage    []report.Coverage
-	Failures    []report.Failure
-	Skipped     []report.Skipped
-	Tools       []report.Tool
+	Diagnostics  []report.Diagnostic
+	Coverage     []report.Coverage
+	Failures     []report.Failure
+	Skipped      []report.Skipped
+	Tools        []report.Tool
+	Evidence     []report.Evidence
+	Capabilities []report.Capability
+	Resolution   []report.ResolutionEntry
 }
 
 // planRule 表示已实现且将交给引擎执行的规则。
@@ -44,99 +54,138 @@ type planRule struct {
 }
 
 // implementedChecks 是可信执行器注册表；声明 implemented 不等于具备执行能力。
-var implementedChecks = map[string]bool{
-	"go.fatal-exit":            true,
-	"go.direct-print":          true,
-	"go.errcheck":              true,
-	"go.context":               true,
-	"go.http-client":           true,
-	"go.unbounded-input":       true,
-	"go.sync-copy":             true,
-	"go.domain-entity-types":   true,
-	"go.unsafe-shell":          true,
-	"db.sql-injection":         true,
-	"db.global-options":        true,
-	"db.tx-external-write":     true,
-	"db.tx-network-wait":       true,
-	"db.rows-affected":         true,
-	"db.unbounded-query":       true,
-	"db.gin-bind-entity":       true,
-	"local.go.deny-call":       true,
-	"base.tool-lock":           true,
-	"base.suppression":         true,
-	"base.required-checks":     true,
-	"base.test-reachable":      true,
-	"base.sensitive-output":    true,
-	"base.tls-verification":    true,
-	"ts.config":                true,
-	"ts.explicit-any":          true,
-	"ts.nonnull-index":         true,
-	"ts.exact-optional":        true,
-	"ts.untrusted-json":        true,
-	"ts.promise-handling":      true,
-	"js.dynamic-code":          true,
-	"js.loose-equality":        true,
-	"js.console":               true,
-	"web.html-injection":       true,
-	"web.secret-exposure":      true,
-	"web.resource-cleanup":     true,
-	"react.hooks":              true,
-	"react.html-and-mutation":  true,
-	"react.keys-derived-state": true,
-	"vue.template-safety":      true,
-	"vue.computed-render":      true,
-	"vue.watch-cleanup":        true,
-	"node.shell-buffer":        true,
-	"node.sync-api":            true,
-	"node.lockfile-install":    true,
-	"c.unsafe-stdlib":          true,
-	"c.protocol-parse":         true,
-	"c.dynamic-stack":          true,
-	"c.format-return":          true,
-	"c.conversion":             true,
-	"c.frozen-protocol-wire":   true,
-	"c.stack-usage":            true,
-	"cpp.exceptions-rtti":      true,
-	"cpp.unchecked-cast":       true,
-	"cpp.nontrivial-memop":     true,
-	"rust.unwrap":              true,
-	"rust.panic-macros":        true,
-	"rust.unsafe-module":       true,
-	"rust.unsafe-doc":          true,
-	"rust.ffi-types":           true,
-	"rust.indexing":            true,
-	"rust.arithmetic":          true,
-	"rust.large-stack":         true,
-	"rust.must-use-static-mut": true,
-	"contract.golden":          true,
+var implementedChecks = map[string]string{
+	"base.required-checks":     "base.policy",
+	"base.sensitive-output":    "base.policy",
+	"base.suppression":         "base.policy",
+	"base.test-reachable":      "base.policy",
+	"base.tls-verification":    "base.policy",
+	"base.tool-lock":           "base.policy",
+	"c.conversion":             "c.ast",
+	"c.dynamic-stack":          "c.ast",
+	"c.format-return":          "c.ast",
+	"c.frozen-protocol-wire":   "c.ast",
+	"c.protocol-parse":         "c.ast",
+	"c.stack-usage":            "c.ast",
+	"c.unsafe-stdlib":          "c.ast",
+	"contract.golden":          "contract",
+	"cpp.exceptions-rtti":      "c.ast",
+	"cpp.nontrivial-memop":     "c.ast",
+	"cpp.unchecked-cast":       "c.ast",
+	"db.gin-bind-entity":       "go.types",
+	"db.global-options":        "go.types",
+	"db.rows-affected":         "go.types",
+	"db.sql-injection":         "go.types",
+	"db.tx-external-write":     "go.types",
+	"db.tx-network-wait":       "go.types",
+	"db.unbounded-query":       "go.types",
+	"go.context":               "go.types",
+	"go.direct-print":          "go.types",
+	"go.domain-entity-types":   "go.types",
+	"go.errcheck":              "go.types",
+	"go.fatal-exit":            "go.types",
+	"go.http-client":           "go.types",
+	"go.sync-copy":             "go.types",
+	"go.unbounded-input":       "go.types",
+	"go.unsafe-shell":          "go.types",
+	"js.console":               "js.ast",
+	"js.dynamic-code":          "js.ast",
+	"js.loose-equality":        "js.ast",
+	"local.go.deny-call":       "go.types",
+	"local.js.deny-call":       "js.ast",
+	"node.lockfile-install":    "js.ast",
+	"node.shell-buffer":        "js.ast",
+	"node.sync-api":            "js.ast",
+	"react.hooks":              "js.ast",
+	"react.html-and-mutation":  "js.ast",
+	"react.keys-derived-state": "js.ast",
+	"rust.arithmetic":          "rust.diag",
+	"rust.ffi-types":           "rust.diag",
+	"rust.indexing":            "rust.diag",
+	"rust.large-stack":         "rust.diag",
+	"rust.must-use-static-mut": "rust.diag",
+	"rust.panic-macros":        "rust.diag",
+	"rust.unsafe-doc":          "rust.diag",
+	"rust.unsafe-module":       "rust.diag",
+	"rust.unwrap":              "rust.diag",
+	"ts.config":                "js.ast",
+	"ts.exact-optional":        "js.ast",
+	"ts.explicit-any":          "js.ast",
+	"ts.nonnull-index":         "js.ast",
+	"ts.promise-handling":      "js.ast",
+	"ts.untrusted-json":        "js.ast",
+	"vue.computed-render":      "js.ast",
+	"vue.template-safety":      "js.ast",
+	"vue.watch-cleanup":        "js.ast",
+	"web.html-injection":       "js.ast",
+	"web.resource-cleanup":     "js.ast",
+	"web.secret-exposure":      "js.ast",
 }
 
 // CheckImplemented 判断检查器 ID 是否具备真实执行器。
 func CheckImplemented(check string) bool {
-	return implementedChecks[check]
+	return implementedChecks[check] != ""
 }
 
 // engineHandler 表示一个已登记语言引擎的执行入口。
 type engineHandler func(ctx context.Context, root string, opt Options, matched []config.File, rules []planRule) engineResult
 
-// analyzeGoEngine 探测 Go 工具并执行 Go 语义分析器。
+// analyzeGoEngine 在 basic 模式执行内置语法分析，在 auto/native 按批准工具执行类型分析。
 func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []config.File, rules []planRule) engineResult {
-	var res engineResult
-	tool, err := ProbeGo()
-	if err != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: err.Error()})
-		return res
-	}
-	res.Tools = append(res.Tools, report.Tool{Name: "go", Version: tool.Version, Digest: tool.Digest})
 	var goFiles []config.File
 	for _, f := range matched {
 		if strings.HasSuffix(strings.ToLower(f.Rel), ".go") {
 			goFiles = append(goFiles, f)
 		}
 	}
-	diags, failures := analyzeGo(ctx, root, goFiles, rules)
+	mode := opt.analysisMode()
+	res := analyzeGoBasic(ctx, root, goFiles, rules)
+	res.Evidence = append(res.Evidence, report.Evidence{
+		Rule: "", Engine: "go.types", Kind: "builtin", Level: "syntax", Source: "go/parser+go/ast",
+	})
+	if mode == "basic" {
+		return res
+	}
+	var goPath, version, digest string
+	if ts, ok := opt.toolSelection("go"); ok {
+		if !ts.Available {
+			res.Capabilities = append(res.Capabilities, report.Capability{
+				Tool: "go", Name: "go/types", Installed: false, Available: false, Optional: mode != "native",
+				Reason: ts.Reason,
+			})
+			if mode == "native" {
+				res.Failures = append(res.Failures, report.Failure{
+					Kind: "tool", Message: "原生 Go 工具不可用: " + ts.Reason, ReasonCode: "tool_not_installed",
+				})
+			}
+			return res
+		}
+		goPath, version, digest = ts.Path, ts.Version, ts.Digest
+	} else {
+		tool, err := ProbeGo()
+		if err != nil {
+			res.Capabilities = append(res.Capabilities, report.Capability{
+				Tool: "go", Name: "go/types", Installed: false, Available: false, Optional: mode != "native", Reason: err.Error(),
+			})
+			if mode == "native" {
+				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "原生 Go 工具不可用: " + err.Error(), ReasonCode: "tool_not_installed"})
+			}
+			return res
+		}
+		goPath, version, digest = tool.Path, tool.Version, tool.Digest
+	}
+	res.Tools = append(res.Tools, report.Tool{Name: "go", Version: version, Digest: digest})
+	res.Capabilities = append(res.Capabilities, report.Capability{
+		Tool: "go", Name: "go/types", Installed: true, Available: true,
+		Version: version, Digest: digest, Source: "PATH",
+	})
+	diags, failures := analyzeGoAt(ctx, root, goFiles, rules, goPath)
 	res.Diags = append(res.Diags, diags...)
 	res.Failures = append(res.Failures, failures...)
+	res.Evidence = append(res.Evidence, report.Evidence{
+		Engine: "go.types", Kind: "native", Level: "types", Source: "go/packages+go/types",
+		Path: filepath.Base(goPath), Native: true,
+	})
 	return res
 }
 
@@ -160,20 +209,62 @@ func Run(ctx context.Context, opt Options) Result {
 	var res Result
 	covered := map[string]bool{}
 	addCoverage := func(c report.Coverage) {
-		if covered[c.ID] {
+		if c.Project == "" {
+			c.Project = opt.Project
+		}
+		if c.Target == "" {
+			c.Target = opt.Target
+		}
+		if c.ReasonCode == "" {
+			switch c.State {
+			case "unsupported":
+				c.ReasonCode = "unsupported_rule"
+			case "skipped":
+				c.ReasonCode = "skipped"
+			case "findings":
+				c.ReasonCode = "rule_violation"
+			case "passed":
+				c.ReasonCode = "verified"
+			case "failed":
+				switch {
+				case strings.Contains(c.Reason, "无匹配"):
+					c.ReasonCode = "no_matching_files"
+				case strings.Contains(c.Reason, "配置") || strings.Contains(c.Reason, "路径"):
+					c.ReasonCode = "config_error"
+				default:
+					c.ReasonCode = "tool_failed"
+				}
+			}
+		}
+		key := c.Project + "|" + c.Target + "|" + c.ID
+		if covered[key] {
 			return
 		}
-		covered[c.ID] = true
+		covered[key] = true
 		res.Coverage = append(res.Coverage, c)
 	}
-	excludes := append(append([]string{}, opt.Config.Project.Exclude...), config.BusinessExcludePatterns(opt.Config)...)
-	matched, err := config.MatchFiles(opt.Root, opt.Config.Project.Include, excludes)
-	if err != nil {
-		res.Failures = append(res.Failures, report.Failure{Kind: "config", Message: err.Error()})
-		for _, sr := range opt.Selection.Rules {
-			addCoverage(report.Coverage{ID: sr.Rule.ID, State: "failed", Files: 0, Reason: "路径扫描失败"})
+	var matched []config.File
+	if opt.SingleFile != "" {
+		rel, relErr := config.SafeSingleFile(opt.Root, opt.SingleFile)
+		if relErr != nil {
+			res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: opt.SingleFile, Message: relErr.Error(), Project: opt.Project, Target: opt.Target, ReasonCode: "parse_error"})
+			for _, sr := range opt.Selection.Rules {
+				addCoverage(report.Coverage{ID: sr.Rule.ID, State: "failed", Files: 0, Reason: "单文件目标无效"})
+			}
+			return res
 		}
-		return res
+		matched = []config.File{{Rel: rel, Abs: filepath.Join(opt.Root, filepath.FromSlash(rel))}}
+	} else {
+		excludes := append(append([]string{}, opt.Config.Project.Exclude...), config.BusinessExcludePatterns(opt.Config)...)
+		var err error
+		matched, err = config.MatchFiles(opt.Root, opt.Config.Project.Include, excludes)
+		if err != nil {
+			res.Failures = append(res.Failures, report.Failure{Kind: "config", Message: err.Error(), Project: opt.Project, Target: opt.Target, ReasonCode: "config_error"})
+			for _, sr := range opt.Selection.Rules {
+				addCoverage(report.Coverage{ID: sr.Rule.ID, State: "failed", Files: 0, Reason: "路径扫描失败", ReasonCode: "config_error"})
+			}
+			return res
+		}
 	}
 
 	groups := map[string][]planRule{}
@@ -181,6 +272,12 @@ func Run(ctx context.Context, opt Options) Result {
 	var base003 *planRule
 	for _, sr := range opt.Selection.Rules {
 		r := sr.Rule
+		if expected, ok := implementedChecks[r.Check]; ok && expected != r.Engine {
+			reason := "检查器 " + r.Check + " 必须绑定引擎 " + expected
+			addCoverage(report.Coverage{ID: r.ID, State: "failed", Reason: reason})
+			res.Failures = append(res.Failures, report.Failure{Kind: "config", Rule: r.ID, Message: reason})
+			continue
+		}
 		implemented := (r.Status == "implemented" || r.Status == "partial") && catalog.EngineImplemented(r.Engine) && CheckImplemented(r.Check)
 		if !implemented {
 			reason := unsupportedReason(r)
@@ -236,8 +333,19 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 			continue
 		}
-		out := engineHandlers[engineName](ctx, opt.Root, opt, matched, group)
-		res.Failures = append(res.Failures, out.Failures...)
+		out, ok := callEngineSafe(engineName, engineHandlers[engineName], ctx, opt.Root, opt, matched, group)
+		if !ok {
+			reason := "引擎 " + engineName + " 内部异常，已隔离"
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Project: opt.Project, Target: opt.Target, Message: reason, ReasonCode: "engine_panic"})
+			for _, pr := range group {
+				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Reason: reason, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, ReasonCode: "engine_panic"})
+			}
+			continue
+		}
+		res.Failures = append(res.Failures, tagFailures(out.Failures, opt)...)
+		res.Evidence = append(res.Evidence, tagEvidence(out.Evidence, opt)...)
+		res.Capabilities = append(res.Capabilities, tagCapabilities(out.Capabilities, opt)...)
+		res.Resolution = append(res.Resolution, tagResolution(out.Resolution, opt)...)
 		for _, t := range out.Tools {
 			dup := false
 			for _, existing := range res.Tools {
@@ -271,6 +379,8 @@ func Run(ctx context.Context, opt Options) Result {
 				Message:  pr.Rule.Title,
 				Remedy:   pr.Rule.Remedy,
 				Engine:   pr.Rule.Engine,
+				Project:  opt.Project,
+				Target:   opt.Target,
 			}
 			diagsByRule[rd.RuleID] = append(diagsByRule[rd.RuleID], d)
 			res.Diagnostics = append(res.Diagnostics, d)
@@ -355,6 +465,7 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	res.Failures = tagFailures(res.Failures, opt)
 	if res.Diagnostics == nil {
 		res.Diagnostics = []report.Diagnostic{}
 	}
@@ -369,6 +480,15 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 	if res.Tools == nil {
 		res.Tools = []report.Tool{}
+	}
+	if res.Evidence == nil {
+		res.Evidence = []report.Evidence{}
+	}
+	if res.Capabilities == nil {
+		res.Capabilities = []report.Capability{}
+	}
+	if res.Resolution == nil {
+		res.Resolution = []report.ResolutionEntry{}
 	}
 	return res
 }
@@ -409,7 +529,7 @@ func engineApplicableCount(engine string, matched []config.File) (int, bool) {
 			}
 		case "js.ast":
 			switch ext {
-			case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue":
+			case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
 				count++
 			}
 		case "c.ast":
