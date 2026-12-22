@@ -165,28 +165,31 @@ type Counters struct {
 
 // Execution 记录一次外部工具执行的可审计证据（不包含原始输出）。
 type Execution struct {
-	Project          string `json:"project,omitempty"`
-	Target           string `json:"target,omitempty"`
-	Tool             string `json:"tool"`
-	Operation        string `json:"operation"`
-	RequestedMode    string `json:"requestedMode,omitempty"`
-	ActualMode       string `json:"actualMode,omitempty"`
-	ToolVersion      string `json:"toolVersion,omitempty"`
-	ToolDigest       string `json:"toolDigest,omitempty"`
-	Runtime          string `json:"runtime,omitempty"`
-	RuntimeDigest    string `json:"runtimeDigest,omitempty"`
-	Entry            string `json:"entry,omitempty"`
-	Source           string `json:"source,omitempty"`
-	ToolchainTarget  string `json:"toolchainTarget,omitempty"`
-	Files            int    `json:"files"`
-	StartedAt        string `json:"startedAt,omitempty"`
-	FinishedAt       string `json:"finishedAt,omitempty"`
-	DurationMs       int64  `json:"durationMs,omitempty"`
-	ExitCode         int    `json:"exitCode"`
-	ParseStatus      string `json:"parseStatus"`
-	ValidDiagnostics int    `json:"validDiagnostics"`
-	FailureCode      string `json:"failureCode,omitempty"`
-	Reason           string `json:"reason,omitempty"`
+	Project          string   `json:"project,omitempty"`
+	Target           string   `json:"target,omitempty"`
+	Tool             string   `json:"tool"`
+	Operation        string   `json:"operation"`
+	RequestedMode    string   `json:"requestedMode,omitempty"`
+	ActualMode       string   `json:"actualMode,omitempty"`
+	ToolVersion      string   `json:"toolVersion,omitempty"`
+	ToolDigest       string   `json:"toolDigest,omitempty"`
+	Runtime          string   `json:"runtime,omitempty"`
+	RuntimeDigest    string   `json:"runtimeDigest,omitempty"`
+	Entry            string   `json:"entry,omitempty"`
+	Source           string   `json:"source,omitempty"`
+	ToolchainTarget  string   `json:"toolchainTarget,omitempty"`
+	Args             []string `json:"args,omitempty"`
+	Includes         []string `json:"includes,omitempty"`
+	Macros           []string `json:"macros,omitempty"`
+	Files            int      `json:"files"`
+	StartedAt        string   `json:"startedAt,omitempty"`
+	FinishedAt       string   `json:"finishedAt,omitempty"`
+	DurationMs       int64    `json:"durationMs,omitempty"`
+	ExitCode         int      `json:"exitCode"`
+	ParseStatus      string   `json:"parseStatus"`
+	ValidDiagnostics int      `json:"validDiagnostics"`
+	FailureCode      string   `json:"failureCode,omitempty"`
+	Reason           string   `json:"reason,omitempty"`
 }
 
 // ToolchainObservation 表示工程生态与工具链解析摘要（用于终端树与 JSON）。

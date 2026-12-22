@@ -19,23 +19,24 @@ import (
 
 // RustToolchainSpec 表示解析后的 Rust 隔离工具链执行规格。
 type RustToolchainSpec struct {
-	Configured    bool
-	Provider      string // 展示：project-local / system PATH 等
-	ConfiguredFor string // rustup / path
-	Channel       string
-	Target        string
-	Kind          string // official-semver / official-channel / custom-alias / unknown
-	ToolchainRoot string
-	BinDir        string
-	RustupHome    string
-	CargoHome     string
-	AllowCustom   bool
-	RustcPath     string
-	CargoPath     string
-	ClippyPath    string
-	RustcVersion  string
-	CargoVersion  string
-	ClippyVersion string
+	Configured       bool
+	Provider         string // 展示：project-local / system PATH 等
+	ConfiguredFor    string // rustup / path
+	Channel          string
+	Target           string
+	Kind             string // official-semver / official-channel / custom-alias / unknown
+	ToolchainRoot    string
+	BinDir           string
+	RustupHome       string
+	CargoHome        string
+	AllowCustom      bool
+	RustcPath        string
+	CargoPath        string
+	ClippyPath       string
+	ClippyDriverPath string
+	RustcVersion     string
+	CargoVersion     string
+	ClippyVersion    string
 }
 
 // RustToolchainDiscovery 表示 Rust 工具链发现结果。
@@ -206,11 +207,30 @@ func DiscoverRustToolchain(workspaceRoot, projectRoot string, tc *config.Toolcha
 		}
 		resolved[tool] = resolvedTool{name: tool, path: found, real: real, digest: digest}
 	}
+	// 若 clippy-driver 存在，同样校验真实路径与摘要（由 cargo-clippy 实际调用）。
+	driverPath := ""
+	if drv := filepath.Join(binDir, "clippy-driver"+compilerExts()[0]); fileExists(drv) {
+		if real, err := filepath.EvalSymlinks(drv); err == nil {
+			real, _ = filepath.Abs(real)
+			if !withinRootAbs(allowedRoot, real) {
+				return fail("Rust 工具 clippy-driver 链接越出允许范围", false)
+			}
+			if digest, derr := fileDigestHex(real); derr == nil {
+				driverPath = real
+				resolved["clippy-driver"] = resolvedTool{name: "clippy-driver", path: drv, real: real, digest: digest}
+			}
+		}
+	}
 	// 信任审批：所有配置的隔离工具链均需要显式批准绑定真实路径与摘要。
 	unapproved := false
 	for _, tool := range []string{"rustc", "cargo", "clippy"} {
 		rt := resolved[tool]
 		if !trust.IsApprovedTool(workspaceRoot, tool, rt.real, rt.digest) {
+			unapproved = true
+		}
+	}
+	if drv, ok := resolved["clippy-driver"]; ok {
+		if !trust.IsApprovedTool(workspaceRoot, "clippy", drv.real, drv.digest) && !trust.IsApprovedTool(workspaceRoot, "clippy-driver", drv.real, drv.digest) {
 			unapproved = true
 		}
 	}
@@ -270,6 +290,7 @@ func DiscoverRustToolchain(workspaceRoot, projectRoot string, tc *config.Toolcha
 	out.Spec.RustcPath = resolved["rustc"].path
 	out.Spec.CargoPath = resolved["cargo"].path
 	out.Spec.ClippyPath = resolved["clippy"].path
+	out.Spec.ClippyDriverPath = driverPath
 	priority := 1
 	for _, tool := range []string{"rustc", "cargo", "clippy"} {
 		rt := resolved[tool]
@@ -458,4 +479,9 @@ func rustTargetSupported(env []string, rustcPath, toolchainRoot, target string) 
 		}
 	}
 	return false
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
 }

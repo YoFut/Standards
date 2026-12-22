@@ -327,6 +327,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			nativeParse := "ok"
 			nativeFailure := ""
 			nativeReason := ""
+			var execArgs, execIncludes, execMacros []string
 			for _, f := range gccFiles {
 				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath, opt.WorkspaceRoot, opt.PIO)
 				if planErr != nil {
@@ -340,6 +341,17 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 					})
 					missingTools[plan.Tool]++
 					continue
+				}
+				if len(execArgs) == 0 {
+					execArgs = append([]string{}, plan.Args...)
+					for _, a := range plan.Args {
+						if strings.HasPrefix(a, "-I") && len(a) > 2 {
+							execIncludes = append(execIncludes, a[2:])
+						}
+						if strings.HasPrefix(a, "-D") || strings.HasPrefix(a, "-U") {
+							execMacros = append(execMacros, a)
+						}
+					}
 				}
 				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				cmd := exec.CommandContext(runCtx, plan.CompilerPath, append(plan.Args, f.Rel)...)
@@ -370,6 +382,14 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 					for _, d := range diags {
 						if d.severity == "error" || d.severity == "fatal error" {
 							hasError = true
+							if isMissingGeneratedHeader(d) {
+								res.Failures = append(res.Failures, report.Failure{
+									Kind: "coverage", Path: d.path,
+									Message:    fmt.Sprintf("缺少生成头文件: %s:%d:%d: %s", d.path, d.line, d.col, d.message),
+									ReasonCode: "missing_generated_header",
+								})
+								continue
+							}
 							res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: d.path, Message: fmt.Sprintf("原生编译失败 %s:%d:%d: %s", d.path, d.line, d.col, d.message)})
 						}
 					}
@@ -408,10 +428,13 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			if opt.PIO != nil && opt.PIO.Primary != nil {
 				toolchainTarget = opt.PIO.Primary.ToolchainPrefix
 			}
+			if dm := probeDumpMachine(gccPath); dm != "" {
+				toolchainTarget = dm
+			}
 			res.Executions = append(res.Executions, report.Execution{
 				Tool: "gcc", Operation: "syntax", RequestedMode: mode, ActualMode: "native",
 				ToolVersion: gccVersion, ToolDigest: gccDigest, Entry: gccPath, Source: gccSource,
-				ToolchainTarget: toolchainTarget, Files: len(gccFiles),
+				ToolchainTarget: toolchainTarget, Args: execArgs, Includes: execIncludes, Macros: execMacros, Files: len(gccFiles),
 				StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 				DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: nativeExit,
 				ParseStatus: nativeParse, ValidDiagnostics: nativeValid, FailureCode: nativeFailure, Reason: nativeReason,
@@ -867,4 +890,30 @@ func findStackUsageFiles(root string, cfg *config.Config) ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// isMissingGeneratedHeader 识别缺失生成头文件（生成头单独分类，不混入普通编译错误）。
+func isMissingGeneratedHeader(d gccDiag) bool {
+	msg := strings.ToLower(d.message)
+	if !strings.Contains(msg, "no such file or directory") {
+		return false
+	}
+	path := strings.ToLower(d.path)
+	return strings.HasSuffix(path, ".h") || strings.HasSuffix(path, ".hpp") || strings.Contains(msg, ".h") || strings.Contains(msg, "generated")
+}
+
+// probeDumpMachine 执行编译器 -dumpmachine 获取真实目标三元组（超时与输出受限）。
+func probeDumpMachine(compiler string) string {
+	res := runExternal(context.Background(), externalSpec{
+		Path: compiler, Args: []string{"-dumpmachine"}, Env: sanitizedToolEnv(),
+		Timeout: 5 * time.Second, OutputLimit: 1024,
+	})
+	if res.StartErr != nil || res.TimedOut || res.OutputExceeded || res.ExitCode != 0 {
+		return ""
+	}
+	line := strings.TrimSpace(strings.SplitN(res.Output, "\n", 2)[0])
+	if len(line) > 128 {
+		line = line[:128]
+	}
+	return line
 }
