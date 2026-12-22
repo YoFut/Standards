@@ -23,14 +23,15 @@ step "docs check" ./yofut docs check
 step "version" ./yofut version
 step "rules" bash -c './yofut rules >/dev/null'
 step "explain" bash -c './yofut explain YF-GO-009 >/dev/null'
-step "package" go run ./cmd/yofut-package -root . -out .tmp_overnight/dist -version 0.1.0-dev
-step "verify" go run ./cmd/yofut-package -verify-only -out .tmp_overnight/dist
+step "compatibility check" bash -c './yofut compatibility check >/dev/null'
+step "package" go run ./cmd/yofut-package -root . -out .tmp_overnight/m6-dist -version 0.6.0-dev
+step "verify" go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6-dist
 
 echo "== Linux 归档冒烟（中文空格路径）=="
 SMOKE_ROOT="$(mktemp -d "/tmp/yofut 验收 冒烟.XXXXXX")"
 SMOKE_PROJ="$(mktemp -d "/tmp/yofut 验收 项目.XXXXXX")"
 trap 'rm -rf "$SMOKE_ROOT" "$SMOKE_PROJ"' EXIT
-tar -xzf .tmp_overnight/dist/yofut_0.1.0-dev_linux_amd64.tar.gz -C "$SMOKE_ROOT"
+tar -xzf .tmp_overnight/m6-dist/yofut_0.6.0-dev_linux_amd64.tar.gz -C "$SMOKE_ROOT"
 test -x "$SMOKE_ROOT/yofut"
 "$SMOKE_ROOT/yofut" version >/dev/null
 "$SMOKE_ROOT/yofut" rules >/dev/null
@@ -39,5 +40,7 @@ printf 'package service\n\nfunc Serve() error { return nil }\n' > "$SMOKE_PROJ/s
 "$SMOKE_ROOT/yofut" init --preset starter-go --root "$SMOKE_PROJ" >/dev/null
 "$SMOKE_ROOT/yofut" doctor --root "$SMOKE_PROJ" >/dev/null
 "$SMOKE_ROOT/yofut" check --ci --frozen --format json --root "$SMOKE_PROJ" >/dev/null
+"$SMOKE_ROOT/yofut" check --mode basic --format json --root "$SMOKE_PROJ" >/dev/null
+"$SMOKE_ROOT/yofut" doctor --deep --mode auto --format json --root "$SMOKE_PROJ" >/dev/null
 echo "LINUX_SMOKE_OK"
 echo "ACCEPTANCE_OK"

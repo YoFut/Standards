@@ -37,17 +37,18 @@ Invoke-Step "contract self-check" {
     [IO.File]::WriteAllText((Join-Path $tmp "contract.toml"), $manifest, [Text.UTF8Encoding]::new($false))
     ./yofut.exe contract verify --root $tmp --manifest contract.toml --expect-version 1 | Out-Null
 }
+Invoke-Step "compatibility check" { ./yofut.exe compatibility check | Out-Null }
 Invoke-Step "package-local" {
-    go run ./cmd/yofut-package -root . -out .tmp_overnight/dist -version 0.1.0-dev | Out-Null
+    go run ./cmd/yofut-package -root . -out .tmp_overnight/m6-dist -version 0.6.0-dev | Out-Null
 }
 Invoke-Step "verify-distribution" {
-    go run ./cmd/yofut-package -verify-only -out .tmp_overnight/dist | Out-Null
+    go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6-dist | Out-Null
 }
 
 Write-Host "== Windows 解压冒烟（中文空格路径）=="
 $smoke = Join-Path ([IO.Path]::GetTempPath()) ("yofut 解压冒烟 " + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $smoke | Out-Null
-Expand-Archive -Path ".tmp_overnight/dist/yofut_0.1.0-dev_windows_amd64.zip" -DestinationPath $smoke -Force
+Expand-Archive -Path ".tmp_overnight/m6-dist/yofut_0.6.0-dev_windows_amd64.zip" -DestinationPath $smoke -Force
 & (Join-Path $smoke "yofut.exe") version | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: Windows 解压 version"; exit $LASTEXITCODE }
 & (Join-Path $smoke "yofut.exe") rules | Out-Null
@@ -62,13 +63,17 @@ if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: 包内 init"; exit $LASTEXITCODE }
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: 包内 doctor"; exit $LASTEXITCODE }
 & (Join-Path $smoke "yofut.exe") check --ci --frozen --format json --root $proj | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: 包内 check"; exit $LASTEXITCODE }
+& (Join-Path $smoke "yofut.exe") check --mode basic --format json --root $proj | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: 包内 basic check"; exit $LASTEXITCODE }
+& (Join-Path $smoke "yofut.exe") doctor --deep --mode auto --format json --root $proj | Out-Null
+if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: 包内 doctor --deep"; exit $LASTEXITCODE }
 Remove-Item -Recurse -Force $smoke, $proj -ErrorAction SilentlyContinue
 
 Write-Host "== Linux 归档冒烟（WSL 可用时）=="
 $wsl = Get-Command wsl -ErrorAction SilentlyContinue
 if ($wsl) {
     $distro = if ($env:YOFUT_WSL_DISTRO) { $env:YOFUT_WSL_DISTRO } else { "Ubuntu-24.04" }
-    $archiveWin = (Resolve-Path ".tmp_overnight/dist/yofut_0.1.0-dev_linux_amd64.tar.gz").Path -replace '\\', '/'
+    $archiveWin = (Resolve-Path ".tmp_overnight/m6-dist/yofut_0.6.0-dev_linux_amd64.tar.gz").Path -replace '\\', '/'
     $archiveUnix = (& wsl -d $distro -- wslpath -a -u "$archiveWin").Trim()
     $script = @'
 set -e
@@ -87,6 +92,8 @@ printf 'package service\n\nfunc Serve() error { return nil }\n' > "/tmp/yofut �
 ./yofut init --preset starter-go --root "/tmp/yofut 验收项目" >/dev/null
 ./yofut doctor --root "/tmp/yofut 验收项目" >/dev/null
 ./yofut check --ci --frozen --format json --root "/tmp/yofut 验收项目" >/dev/null
+./yofut check --mode basic --format json --root "/tmp/yofut 验收项目" >/dev/null
+./yofut doctor --deep --mode auto --format json --root "/tmp/yofut 验收项目" >/dev/null
 echo LINUX_SMOKE_OK
 '@
     $script = $script.Replace('__ARCHIVE__', $archiveUnix).Replace("`r`n", "`n")
