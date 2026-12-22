@@ -14,9 +14,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -33,6 +35,8 @@ type Options struct {
 	SingleFile   string
 	// ToolSelections 保存由上层统一计划解析并批准的外部工具；键为工具名。
 	ToolSelections map[string]ToolSelection
+	// Observer 接收执行过程事件（可为 nil）；事件不改变结果语义。
+	Observer progress.Observer
 }
 
 // Result 表示一次检查产生的全部结果。
@@ -207,6 +211,11 @@ var engineHandlers = map[string]engineHandler{
 // 返回：诊断、覆盖、故障、跳过项与工具信息；不修改业务源码。
 func Run(ctx context.Context, opt Options) Result {
 	var res Result
+	emit := func(ev progress.Event) {
+		if opt.Observer != nil {
+			opt.Observer.OnEvent(ev)
+		}
+	}
 	covered := map[string]bool{}
 	addCoverage := func(c report.Coverage) {
 		if c.Project == "" {
@@ -333,18 +342,31 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 			continue
 		}
+		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group)})
+		engineStart := time.Now()
 		out, ok := callEngineSafe(engineName, engineHandlers[engineName], ctx, opt.Root, opt, matched, group)
 		if !ok {
 			reason := "引擎 " + engineName + " 内部异常，已隔离"
-			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Project: opt.Project, Target: opt.Target, Message: reason, ReasonCode: "engine_panic"})
+			fail := report.Failure{Kind: "tool", Project: opt.Project, Target: opt.Target, Message: reason, ReasonCode: "engine_panic"}
+			res.Failures = append(res.Failures, fail)
+			emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group), Failures: 1, Duration: time.Since(engineStart), Message: reason})
+			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, ReasonCode: fail.ReasonCode, Message: fail.Message, Severity: "error"})
 			for _, pr := range group {
 				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Reason: reason, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, ReasonCode: "engine_panic"})
 			}
 			continue
 		}
-		res.Failures = append(res.Failures, tagFailures(out.Failures, opt)...)
+		taggedFailures := tagFailures(out.Failures, opt)
+		res.Failures = append(res.Failures, taggedFailures...)
+		for _, f := range taggedFailures {
+			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, Path: f.Path, RuleID: f.Rule, ReasonCode: f.ReasonCode, Message: f.Message, Severity: "error"})
+		}
 		res.Evidence = append(res.Evidence, tagEvidence(out.Evidence, opt)...)
-		res.Capabilities = append(res.Capabilities, tagCapabilities(out.Capabilities, opt)...)
+		taggedCaps := tagCapabilities(out.Capabilities, opt)
+		res.Capabilities = append(res.Capabilities, taggedCaps...)
+		for _, c := range taggedCaps {
+			emit(progress.Event{Kind: progress.KindCapability, Project: opt.Project, Target: opt.Target, Tool: c.Tool, Optional: c.Optional, State: capabilityState(c), Message: c.Reason})
+		}
 		res.Resolution = append(res.Resolution, tagResolution(out.Resolution, opt)...)
 		for _, t := range out.Tools {
 			dup := false
@@ -384,7 +406,23 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 			diagsByRule[rd.RuleID] = append(diagsByRule[rd.RuleID], d)
 			res.Diagnostics = append(res.Diagnostics, d)
+			emit(progress.Event{Kind: progress.KindDiagnostic, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, RuleID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol, Message: pr.Rule.Title})
 		}
+		diagCount, eCount, wCount, fCount := 0, 0, 0, 0
+		for _, rd := range out.Diags {
+			if pr, ok := ruleByID[rd.RuleID]; ok {
+				diagCount++
+				switch pr.Severity {
+				case "forbid":
+					fCount++
+				case "error":
+					eCount++
+				case "warn":
+					wCount++
+				}
+			}
+		}
+		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group), Diagnostics: diagCount, Forbids: fCount, Errors: eCount, Warns: wCount, Failures: len(out.Failures), Duration: time.Since(engineStart)})
 		for _, pr := range group {
 			ds := diagsByRule[pr.Rule.ID]
 			if out.NotApplicable != nil {
@@ -564,4 +602,15 @@ func unsupportedReason(r *catalog.Rule) string {
 	default:
 		return "规则状态 " + r.Status + " 未实现"
 	}
+}
+
+// capabilityState 返回能力状态的稳定文本，供进度渲染使用。
+func capabilityState(c report.Capability) string {
+	if c.Available {
+		return "available"
+	}
+	if c.Optional {
+		return "optional-missing"
+	}
+	return "missing"
 }
