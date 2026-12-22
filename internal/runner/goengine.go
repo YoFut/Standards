@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/packages"
@@ -98,20 +99,28 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 	pkgFailed := map[string]bool{}
 	for _, p := range pkgs {
 		if len(p.Errors) > 0 {
-			msgs := make([]string, 0, 3)
+			pkgFailed[p.ID] = true
 			for i, e := range p.Errors {
-				if i >= 3 {
+				if i >= 8 {
 					break
 				}
-				msgs = append(msgs, truncateText(e.Error(), 240))
+				kind := "package"
+				if e.Kind == packages.TypeError || e.Kind == packages.ParseError {
+					kind = "compile"
+				}
+				if kind == "compile" {
+					if rel, line, col, ok := parsePkgErrPos(root, e.Pos); ok {
+						addFailure("compile", p.PkgPath, rel, fmt.Sprintf("Go 包加载或类型检查失败: %s:%d:%d: %s", rel, line, col, truncateText(e.Msg, 200)))
+						continue
+					}
+				}
+				addFailure(kind, p.PkgPath, "", "Go 包加载或类型检查失败: "+truncateText(e.Error(), 240))
 			}
-			pkgFailed[p.ID] = true
-			addFailure("package", p.PkgPath, "", "Go 包加载或类型检查失败: "+strings.Join(msgs, "; "))
 			continue
 		}
 		if p.IllTyped {
 			pkgFailed[p.ID] = true
-			addFailure("package", p.PkgPath, "", "Go 包类型信息不完整")
+			addFailure("compile", p.PkgPath, "", "Go 包类型信息不完整")
 		}
 	}
 
@@ -315,4 +324,37 @@ func enclosingFuncName(pkg *packages.Package, pos token.Pos) string {
 		}
 	}
 	return bestName
+}
+
+// parsePkgErrPos 从 packages.Error.Pos 中解析工作区内相对路径与行列。
+func parsePkgErrPos(root, pos string) (rel string, line, col int, ok bool) {
+	pos = strings.TrimSpace(pos)
+	if pos == "" {
+		return "", 0, 0, false
+	}
+	parts := strings.Split(pos, ":")
+	if len(parts) < 3 {
+		return "", 0, 0, false
+	}
+	colNum, err1 := strconv.Atoi(parts[len(parts)-1])
+	lineNum, err2 := strconv.Atoi(parts[len(parts)-2])
+	if err1 != nil || err2 != nil || lineNum <= 0 || colNum <= 0 {
+		return "", 0, 0, false
+	}
+	file := strings.Join(parts[:len(parts)-2], ":")
+	if file == "" {
+		return "", 0, 0, false
+	}
+	if !filepath.IsAbs(file) {
+		file = filepath.Join(root, file)
+	}
+	relPath, err := filepath.Rel(root, file)
+	if err != nil {
+		return "", 0, 0, false
+	}
+	relPath = filepath.ToSlash(relPath)
+	if relPath == ".." || strings.HasPrefix(relPath, "../") {
+		return "", 0, 0, false
+	}
+	return relPath, lineNum, colNum, true
 }

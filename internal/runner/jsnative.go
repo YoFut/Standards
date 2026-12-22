@@ -1,13 +1,11 @@
-// 本文件实现 TypeScript/Vue 原生工具增强：批准工具检查、临时副本执行与诊断映射。
+// 本文件实现 TypeScript/Vue 原生工具增强：批准工具检查、隔离执行、诊断映射与执行证据。
 package runner
 
 import (
 	"context"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -16,6 +14,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/report"
+	"github.com/YoFut/Standards/internal/trust"
 )
 
 // copyProjectForTool 复制项目到临时目录用于原生工具执行，排除依赖缓存与版本库目录。
@@ -78,14 +77,21 @@ type jsSpan struct {
 	msg  string
 }
 
-var tscDiagRe = regexp.MustCompile(`^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):\s*(.*)$`)
+var (
+	tscDiagRe       = regexp.MustCompile(`^(.+?)\((\d+),(\d+)\):\s*(error|warning)\s+(TS\d+):\s*(.*)$`)
+	tscDiagColonRe  = regexp.MustCompile(`^(.+?):(\d+):(\d+)\s*-\s*(error|warning)\s+(TS\d+):\s*(.*)$`)
+	tscRecognizedRe = regexp.MustCompile(`(?m)^\s*.+?(?:\(\d+,\d+\):|\:\d+:\d+\s*-)\s*(?:error|warning)\s+TS\d+:`)
+)
 
-// parseTSCDiagnostics 解析 tsc/vue-tsc --pretty false 输出。
+// parseTSCDiagnostics 解析 tsc/vue-tsc --pretty false 输出（兼容经典与 TS7 定位格式）。
 func parseTSCDiagnostics(out string) []jsSpan {
 	var spans []jsSpan
 	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		m := tscDiagRe.FindStringSubmatch(line)
+		if m == nil {
+			m = tscDiagColonRe.FindStringSubmatch(line)
+		}
 		if m == nil {
 			continue
 		}
@@ -99,7 +105,20 @@ func parseTSCDiagnostics(out string) []jsSpan {
 	return spans
 }
 
-// runJSNative 探测并通过批准工具执行 TypeScript/Vue 原生诊断。
+// countTSCRecognized 统计原始输出中可识别的诊断行数（含警告）。
+func countTSCRecognized(out string) int {
+	norm := strings.ReplaceAll(out, "\r\n", "\n")
+	n := 0
+	for _, line := range strings.Split(norm, "\n") {
+		t := strings.TrimSpace(line)
+		if tscDiagRe.MatchString(t) || tscDiagColonRe.MatchString(t) {
+			n++
+		}
+	}
+	return n
+}
+
+// runJSNative 使用批准工具执行 TypeScript/Vue 原生诊断并记录执行证据。
 func runJSNative(ctx context.Context, root string, opt Options, res engineResult, byCheck map[string]planRule, matched []config.File) engineResult {
 	mode := opt.analysisMode()
 	needTS := false
@@ -133,7 +152,7 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 	if ts, ok := resolveNativeTool(opt, "node", "node", []string{"--version"}); ok {
 		res.Capabilities = append(res.Capabilities, report.Capability{
 			Tool: "node", Name: "version/esm", Installed: ts.Available, Available: ts.Available,
-			Optional: true, Version: ts.Version, Digest: ts.Digest, Reason: ts.Reason,
+			Optional: true, Version: ts.Version, Digest: ts.Digest, Source: ts.Source, Reason: ts.Reason,
 		})
 	}
 	type job struct {
@@ -152,6 +171,12 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			continue
 		}
 		ts, ok := resolveNativeTool(opt, j.tool, j.binName, []string{"--version"})
+		if ok && ts.Available && ts.TrustedLocal {
+			if err := verifyLocalTrust(opt, ts); err != nil {
+				ts.Available = false
+				ts.Reason = err.Error()
+			}
+		}
 		if !ok || !ts.Available {
 			reason := "未安装或不可用"
 			if ok {
@@ -163,12 +188,17 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			})
 			if mode == "native" {
 				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "原生 " + j.binName + " 不可用: " + reason, ReasonCode: "tool_not_installed"})
+			} else {
+				res.Executions = append(res.Executions, report.Execution{
+					Tool: j.tool, Operation: "typecheck", RequestedMode: mode, ActualMode: "basic",
+					Files: len(matched), ParseStatus: "skipped", FailureCode: "tool_not_installed", Reason: reason,
+				})
 			}
 			continue
 		}
 		res.Capabilities = append(res.Capabilities, report.Capability{
 			Tool: j.tool, Name: "project-config/no-emit/diagnostics", Installed: true, Available: true,
-			Version: ts.Version, Digest: ts.Digest, Source: "PATH",
+			Version: ts.Version, Digest: ts.Digest, Source: ts.Source,
 		})
 		res.Tools = append(res.Tools, report.Tool{Name: j.tool, Version: ts.Version, Digest: ts.Digest})
 		workDir, cleanup, copyErr := copyProjectForTool(root)
@@ -176,55 +206,103 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "准备 TypeScript 隔离目录失败: " + copyErr.Error(), ReasonCode: "tool_crashed"})
 			continue
 		}
-		runCtx, cancel := context.WithTimeout(ctx, 120*time.Second)
-		cmd := exec.CommandContext(runCtx, ts.Path, j.args...)
-		cmd.Dir = workDir
-		cmd.Env = sanitizedToolEnv()
-		out, runErr := cmd.Output()
-		cancel()
+		binPath := ts.Path
+		args := j.args
+		if ts.RuntimePath != "" && ts.EntryKind == "js" {
+			binPath = ts.RuntimePath
+			args = append([]string{ts.Path}, j.args...)
+		}
+		started := time.Now()
+		er := runExternal(ctx, externalSpec{
+			Path: binPath, Args: args, Dir: workDir, Env: sanitizedToolEnv(),
+			Timeout: defaultToolTimeout(), OutputLimit: 4 * 1024 * 1024,
+		})
 		cleanup()
-		text := string(out)
-		if len(text) > 4*1024*1024 {
-			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 输出超过上限", ReasonCode: "tool_crashed"})
+		exec := report.Execution{
+			Tool: j.tool, Operation: "typecheck", RequestedMode: mode, ActualMode: "native",
+			ToolVersion: ts.Version, ToolDigest: ts.Digest,
+			Runtime: ts.RuntimePath, RuntimeDigest: ts.RuntimeDigest, Entry: ts.Path, Source: ts.Source,
+			Files: len(matched), StartedAt: started.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			DurationMs: time.Since(started).Milliseconds(), ExitCode: er.ExitCode,
+		}
+		if er.StartErr != nil {
+			exec.ParseStatus = "start_error"
+			exec.FailureCode = "tool_not_installed"
+			exec.Reason = er.StartErr.Error()
+			res.Executions = append(res.Executions, exec)
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 启动失败: " + er.StartErr.Error(), ReasonCode: "tool_not_installed"})
 			continue
 		}
+		text := er.Output
 		spans := parseTSCDiagnostics(text)
-		if runErr != nil && len(spans) == 0 {
-			if runCtx.Err() == context.DeadlineExceeded {
-				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 执行超时", ReasonCode: "tool_timeout"})
-			} else {
-				msg := strings.TrimSpace(text)
-				if msg == "" {
-					msg = runErr.Error()
-				}
-				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 执行失败或配置错误: " + truncateText(msg, 240), ReasonCode: "tool_crashed"})
-			}
+		recognized := countTSCRecognized(text)
+		// 超时与输出超限是执行失败，不是编译诊断。
+		if er.TimedOut {
+			exec.ParseStatus = "timeout"
+			exec.FailureCode = "tool_timeout"
+			exec.Reason = "执行超时"
+			res.Executions = append(res.Executions, exec)
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 执行超时", ReasonCode: "tool_timeout"})
 			continue
 		}
-		ranAny = true
-		tsPr, hasTS := byCheck["ts.config"]
-		for _, sp := range spans {
-			rel := filepath.ToSlash(filepath.Clean(sp.file))
-			rel = strings.TrimPrefix(rel, "./")
-			if filepath.IsAbs(rel) {
+		if er.OutputExceeded {
+			exec.ParseStatus = "output_limit"
+			exec.FailureCode = "output_limit"
+			exec.Reason = "输出超过上限"
+			res.Executions = append(res.Executions, exec)
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 输出超过上限", ReasonCode: "output_limit"})
+			continue
+		}
+		if er.Err != nil {
+			if len(spans) > 0 {
+				added := mapTSDiagnostics(&res, byCheck, spans, j.binName, exec.ExitCode)
+				exec.ValidDiagnostics = added
+				if exec.ExitCode == 1 {
+					exec.ParseStatus = "diagnostics"
+					ranAny = true
+				} else {
+					exec.ParseStatus = "partial_failure"
+					exec.FailureCode = "tool_crashed"
+					exec.Reason = fmt.Sprintf("异常退出码 %d（保留已解析诊断 %d 条）", exec.ExitCode, added)
+					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 异常退出码: " + strconv.Itoa(exec.ExitCode), ReasonCode: "tool_crashed"})
+				}
+				res.Executions = append(res.Executions, exec)
 				continue
 			}
-			if hasTS {
-				key := fmt.Sprintf("%s|%s|%d|%d", tsPr.Rule.ID, rel, sp.line, sp.col)
-				dup := false
-				for _, d := range res.Diags {
-					if fmt.Sprintf("%s|%s|%d|%d", d.RuleID, d.Path, d.Line, d.Column) == key {
-						dup = true
-						break
-					}
-				}
-				if !dup {
-					res.Diags = append(res.Diags, rawEngineDiag{RuleID: tsPr.Rule.ID, Path: rel, Line: sp.line, Column: sp.col, Symbol: ""})
-				}
-			} else {
-				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: rel, Message: fmt.Sprintf("%s 编译失败 %s(%d,%d): %s %s", j.binName, rel, sp.line, sp.col, sp.code, truncateText(sp.msg, 200)), ReasonCode: "tool_crashed"})
+			if strings.TrimSpace(text) == "" {
+				exec.ParseStatus = "crashed_empty"
+				exec.FailureCode = "tool_crashed"
+				exec.Reason = er.Err.Error()
+				res.Executions = append(res.Executions, exec)
+				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 执行失败或输出为空: " + truncateText(er.Err.Error(), 200), ReasonCode: "tool_crashed"})
+				continue
 			}
+			exec.ParseStatus = "corrupt_output"
+			exec.FailureCode = "corrupt_output"
+			exec.Reason = truncateText(strings.TrimSpace(text), 200)
+			res.Executions = append(res.Executions, exec)
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 输出损坏或配置错误: " + truncateText(strings.TrimSpace(text), 240), ReasonCode: "tool_crashed"})
+			continue
 		}
+		// 退出码 0：空输出是合法零诊断；无法识别的非空输出记为损坏输出。
+		if len(spans) > 0 {
+			added := mapTSDiagnostics(&res, byCheck, spans, j.binName, 0)
+			exec.ValidDiagnostics = added
+			exec.ParseStatus = "diagnostics"
+			ranAny = true
+		} else if strings.TrimSpace(text) == "" {
+			exec.ParseStatus = "ok_zero"
+			ranAny = true
+		} else if recognized > 0 {
+			exec.ParseStatus = "ok"
+			ranAny = true
+		} else {
+			exec.ParseStatus = "corrupt_output"
+			exec.FailureCode = "corrupt_output"
+			exec.Reason = truncateText(strings.TrimSpace(text), 200)
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: j.binName + " 输出损坏: " + truncateText(strings.TrimSpace(text), 240), ReasonCode: "tool_crashed"})
+		}
+		res.Executions = append(res.Executions, exec)
 	}
 	if ranAny {
 		res.Evidence = append(res.Evidence, report.Evidence{
@@ -234,10 +312,65 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 	return res
 }
 
-// resolveNativeTool 从上层计划或系统 PATH 解析批准工具，拒绝位于项目根内的伪工具。
+// mapTSDiagnostics 将 tsc 诊断映射为规则诊断或编译失败，返回新增有效诊断数。
+func mapTSDiagnostics(res *engineResult, byCheck map[string]planRule, spans []jsSpan, binName string, exitCode int) int {
+	added := 0
+	tsPr, hasTS := byCheck["ts.config"]
+	for _, sp := range spans {
+		rel := filepath.ToSlash(filepath.Clean(sp.file))
+		rel = strings.TrimPrefix(rel, "./")
+		if filepath.IsAbs(rel) {
+			continue
+		}
+		if hasTS {
+			key := fmt.Sprintf("%s|%s|%d|%d", tsPr.Rule.ID, rel, sp.line, sp.col)
+			dup := false
+			for _, d := range res.Diags {
+				if fmt.Sprintf("%s|%s|%d|%d", d.RuleID, d.Path, d.Line, d.Column) == key {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				res.Diags = append(res.Diags, rawEngineDiag{RuleID: tsPr.Rule.ID, Path: rel, Line: sp.line, Column: sp.col, Symbol: ""})
+				added++
+			}
+		} else {
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: rel, Message: fmt.Sprintf("%s 编译失败 %s(%d,%d): %s %s", binName, rel, sp.line, sp.col, sp.code, truncateText(sp.msg, 200)), ReasonCode: "compile_error"})
+		}
+	}
+	_ = exitCode
+	return added
+}
+
+// verifyLocalTrust 再次校验批准入口的真实路径与摘要绑定，变更后要求重新审批。
+func verifyLocalTrust(opt Options, ts ToolSelection) error {
+	root := opt.WorkspaceRoot
+	if root == "" {
+		root = opt.Root
+	}
+	real, err := filepath.EvalSymlinks(ts.Path)
+	if err != nil {
+		return fmt.Errorf("本地工具 %s 真实路径无法解析，需要重新审批", ts.Name)
+	}
+	real, _ = filepath.Abs(real)
+	digest, err := fileDigestHex(real)
+	if err != nil {
+		return fmt.Errorf("读取本地工具 %s 摘要失败: %v", ts.Name, err)
+	}
+	if digest != ts.Digest {
+		return fmt.Errorf("本地工具 %s 摘要已变更，需要重新审批", ts.Name)
+	}
+	if !trust.IsApprovedTool(root, ts.Name, real, digest) {
+		return fmt.Errorf("本地工具 %s 不再处于批准状态，需要重新审批", ts.Name)
+	}
+	return nil
+}
+
+// resolveNativeTool 从上层计划或系统 PATH 解析批准工具；拒绝未批准的根内伪工具。
 func resolveNativeTool(opt Options, key, binName string, versionArgs []string) (ToolSelection, bool) {
 	if ts, ok := opt.toolSelection(key); ok {
-		if ts.Available && ts.Path != "" && insideDir(opt.Root, ts.Path) {
+		if ts.Available && ts.Path != "" && insideDir(opt.Root, ts.Path) && !ts.TrustedLocal && !ts.Approved {
 			ts.Available = false
 			ts.Reason = "工具位于项目根内，未列为批准工具"
 		}
@@ -246,6 +379,10 @@ func resolveNativeTool(opt Options, key, binName string, versionArgs []string) (
 	p, ok := findSystemTool(binName)
 	if !ok {
 		return ToolSelection{Name: key, Available: false, Reason: "未在系统 PATH 找到 " + binName}, true
+	}
+	// 若上层计划未提供该工具，也拒绝执行脚本包装器。
+	if isWrapperScript(p) {
+		return ToolSelection{Name: key, Available: false, Reason: "系统 PATH 中的 " + binName + " 为脚本包装器，拒绝执行"}, true
 	}
 	if insideDir(opt.Root, p) {
 		return ToolSelection{Name: key, Available: false, Reason: "定位到的工具位于项目根内，未批准"}, true
@@ -264,7 +401,6 @@ func resolveNativeTool(opt Options, key, binName string, versionArgs []string) (
 
 // compatExtract 从版本输出提取稳定版本串（用于报告与能力边界）。
 func compatExtract(args []string, raw string) (string, error) {
-	// 版本解析由上层 compat 包负责；这里只做非空与稳定通道检查。
 	lower := strings.ToLower(raw)
 	if strings.Contains(lower, "alpha") || strings.Contains(lower, "beta") {
 		return "", fmt.Errorf("工具版本属于预览通道: %s", truncateText(raw, 80))
@@ -280,5 +416,3 @@ func insideDir(root, path string) bool {
 	pAbs, _ := filepath.Abs(path)
 	return withinRootAbs(rootAbs, pAbs)
 }
-
-var _ = io.Discard

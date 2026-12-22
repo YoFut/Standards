@@ -278,7 +278,7 @@ func analyzeGoBasicFile(gd *goBasicContext, fset *token.FileSet, file *ast.File,
 		checkGoUnbounded(gd, fd, imports, shadow, add, symbol)
 		checkGoDomainAssert(gd, fd, add, symbol)
 		checkGoUnsafeShell(gd, fd, imports, shadow, add, symbol)
-		checkGoDB(gd, fd, imports, shadow, localTypes, entityTypes, add, symbol)
+		checkGoDB(gd, fd, imports, shadow, localTypes, entityTypes, add, symbol, rel)
 	}
 }
 
@@ -334,6 +334,35 @@ func basicCallReturnsLocalErr(call *ast.CallExpr, errs map[string]bool) bool {
 func checkGoContext(gd *goBasicContext, fd *ast.FuncDecl, imports map[string]string, shadow map[string]bool, add func(string, token.Pos, string), symbol string) {
 	pr, ok := gd.byChk["go.context"]
 	if !ok {
+		return
+	}
+	// 与原生 go/types 规则一致：仅当函数接收 context.Context 请求上下文时才判定 Background/TODO 丢失取消链。
+	hasCtx := false
+	if fd.Type != nil && fd.Type.Params != nil {
+		for _, field := range fd.Type.Params.List {
+			switch t := field.Type.(type) {
+			case *ast.SelectorExpr:
+				if id, ok := t.X.(*ast.Ident); ok && !shadow[id.Name] && imports[id.Name] == "context" && t.Sel.Name == "Context" {
+					hasCtx = true
+				}
+			case *ast.Ident:
+				if t.Name == "Context" {
+					for _, path := range imports {
+						if path == "context" {
+							hasCtx = true
+						}
+					}
+				}
+			case *ast.StarExpr:
+				if sel, ok := t.X.(*ast.SelectorExpr); ok {
+					if id, ok := sel.X.(*ast.Ident); ok && !shadow[id.Name] && imports[id.Name] == "context" && sel.Sel.Name == "Context" {
+						hasCtx = true
+					}
+				}
+			}
+		}
+	}
+	if !hasCtx {
 		return
 	}
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -662,7 +691,7 @@ func isSyncFieldType(e ast.Expr) bool {
 }
 
 // checkGoDB 实现 DB 规则的语法级基础检查。
-func checkGoDB(gd *goBasicContext, fd *ast.FuncDecl, imports map[string]string, shadow map[string]bool, localTypes map[string]string, entityTypes map[string]bool, add func(string, token.Pos, string), symbol string) {
+func checkGoDB(gd *goBasicContext, fd *ast.FuncDecl, imports map[string]string, shadow map[string]bool, localTypes map[string]string, entityTypes map[string]bool, add func(string, token.Pos, string), symbol string, rel string) {
 	// DB001：拼接或变量传入 SQL 控制方法。
 	if pr, ok := gd.byChk["db.sql-injection"]; ok {
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
@@ -692,8 +721,8 @@ func checkGoDB(gd *goBasicContext, fd *ast.FuncDecl, imports map[string]string, 
 			return true
 		})
 	}
-	// DB002：全局选项与隐式迁移。
-	if pr, ok := gd.byChk["db.global-options"]; ok {
+	// DB002：全局选项与隐式迁移；独立迁移与维护工具目录按边界豁免。
+	if pr, ok := gd.byChk["db.global-options"]; ok && !basicMigrationPath(rel) {
 		ast.Inspect(fd.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
@@ -920,3 +949,15 @@ func compositeLitType(e ast.Expr) string {
 }
 
 var _ = filepath.Base
+
+// basicMigrationPath 判断路径是否位于独立迁移/维护工具目录。
+func basicMigrationPath(rel string) bool {
+	lower := strings.ToLower(filepath.ToSlash(rel))
+	for _, p := range strings.Split(lower, "/") {
+		switch p {
+		case "migration", "migrations", "migrate", "tools", "maintenance":
+			return true
+		}
+	}
+	return false
+}

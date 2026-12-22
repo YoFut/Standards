@@ -18,6 +18,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/facts"
 	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
@@ -35,6 +36,12 @@ type Options struct {
 	SingleFile   string
 	// ToolSelections 保存由上层统一计划解析并批准的外部工具；键为工具名。
 	ToolSelections map[string]ToolSelection
+	// WorkspaceRoot 是信任审批文件所在的工作区根（绝对路径）。
+	WorkspaceRoot string
+	// PIO 是 PlatformIO 工程解析结果；非 PlatformIO 目标为 nil。
+	PIO *PIOInfo
+	// Rust 是隔离 Rust 工具链执行规格；未配置时为 nil。
+	Rust *RustToolchainSpec
 	// Observer 接收执行过程事件（可为 nil）；事件不改变结果语义。
 	Observer progress.Observer
 }
@@ -49,6 +56,7 @@ type Result struct {
 	Evidence     []report.Evidence
 	Capabilities []report.Capability
 	Resolution   []report.ResolutionEntry
+	Executions   []report.Execution
 }
 
 // planRule 表示已实现且将交给引擎执行的规则。
@@ -143,14 +151,21 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		}
 	}
 	mode := opt.analysisMode()
+	started := time.Now()
 	res := analyzeGoBasic(ctx, root, goFiles, rules)
 	res.Evidence = append(res.Evidence, report.Evidence{
 		Rule: "", Engine: "go.types", Kind: "builtin", Level: "syntax", Source: "go/parser+go/ast",
 	})
+	baseExec := report.Execution{
+		Tool: "go", Operation: "syntax", RequestedMode: mode, ActualMode: "basic",
+		Files: len(goFiles), StartedAt: started.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		DurationMs: time.Since(started).Milliseconds(), ExitCode: 0, ParseStatus: "ok", ValidDiagnostics: len(res.Diags),
+	}
 	if mode == "basic" {
+		res.Executions = append(res.Executions, baseExec)
 		return res
 	}
-	var goPath, version, digest string
+	var goPath, version, digest, source string
 	if ts, ok := opt.toolSelection("go"); ok {
 		if !ts.Available {
 			res.Capabilities = append(res.Capabilities, report.Capability{
@@ -161,10 +176,15 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 				res.Failures = append(res.Failures, report.Failure{
 					Kind: "tool", Message: "原生 Go 工具不可用: " + ts.Reason, ReasonCode: "tool_not_installed",
 				})
+			} else {
+				baseExec.ParseStatus = "skipped"
+				baseExec.FailureCode = "tool_not_installed"
+				baseExec.Reason = ts.Reason
+				res.Executions = append(res.Executions, baseExec)
 			}
 			return res
 		}
-		goPath, version, digest = ts.Path, ts.Version, ts.Digest
+		goPath, version, digest, source = ts.Path, ts.Version, ts.Digest, ts.Source
 	} else {
 		tool, err := ProbeGo()
 		if err != nil {
@@ -173,16 +193,22 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 			})
 			if mode == "native" {
 				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "原生 Go 工具不可用: " + err.Error(), ReasonCode: "tool_not_installed"})
+			} else {
+				baseExec.ParseStatus = "skipped"
+				baseExec.FailureCode = "tool_not_installed"
+				baseExec.Reason = err.Error()
+				res.Executions = append(res.Executions, baseExec)
 			}
 			return res
 		}
-		goPath, version, digest = tool.Path, tool.Version, tool.Digest
+		goPath, version, digest, source = tool.Path, tool.Version, tool.Digest, "system PATH"
 	}
 	res.Tools = append(res.Tools, report.Tool{Name: "go", Version: version, Digest: digest})
 	res.Capabilities = append(res.Capabilities, report.Capability{
 		Tool: "go", Name: "go/types", Installed: true, Available: true,
-		Version: version, Digest: digest, Source: "PATH",
+		Version: version, Digest: digest, Source: source,
 	})
+	nativeStart := time.Now()
 	diags, failures := analyzeGoAt(ctx, root, goFiles, rules, goPath)
 	res.Diags = append(res.Diags, diags...)
 	res.Failures = append(res.Failures, failures...)
@@ -190,6 +216,26 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		Engine: "go.types", Kind: "native", Level: "types", Source: "go/packages+go/types",
 		Path: filepath.Base(goPath), Native: true,
 	})
+	exec := report.Execution{
+		Tool: "go", Operation: "typecheck", RequestedMode: mode, ActualMode: "native",
+		ToolVersion: version, ToolDigest: digest, Entry: goPath, Source: source,
+		Files: len(goFiles), StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: 0, ParseStatus: "ok", ValidDiagnostics: len(diags),
+	}
+	if len(failures) > 0 {
+		exec.ExitCode = 1
+		exec.ParseStatus = "failed"
+		first := failures[0]
+		for _, f := range failures {
+			if f.Kind == "compile" {
+				first = f
+				break
+			}
+		}
+		exec.FailureCode = failureReasonCode(first.Kind, first.Message)
+		exec.Reason = truncateText(first.Message, 240)
+	}
+	res.Executions = append(res.Executions, exec)
 	return res
 }
 
@@ -279,8 +325,15 @@ func Run(ctx context.Context, opt Options) Result {
 	groups := map[string][]planRule{}
 	ruleByID := map[string]planRule{}
 	var base003 *planRule
+	var factsRules []planRule
 	for _, sr := range opt.Selection.Rules {
 		r := sr.Rule
+		if r.Evaluator() == facts.EvaluatorName {
+			pr := planRule{Rule: r, Severity: sr.Severity}
+			ruleByID[r.ID] = pr
+			factsRules = append(factsRules, pr)
+			continue
+		}
 		if expected, ok := implementedChecks[r.Check]; ok && expected != r.Engine {
 			reason := "检查器 " + r.Check + " 必须绑定引擎 " + expected
 			addCoverage(report.Coverage{ID: r.ID, State: "failed", Reason: reason})
@@ -295,10 +348,14 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 			if opt.Mode == "lint" {
 				res.Skipped = append(res.Skipped, report.Skipped{ID: r.ID, Reason: "快速模式跳过未实现规则: " + reason})
-				addCoverage(report.Coverage{ID: r.ID, State: "skipped", Files: 0, Reason: "快速模式跳过未实现规则"})
+				addCoverage(report.Coverage{ID: r.ID, State: "skipped", Files: 0, Reason: "快速模式跳过未实现规则", Category: "not_executed"})
 				continue
 			}
-			addCoverage(report.Coverage{ID: r.ID, State: "unsupported", Files: 0, Reason: reason})
+			category := "not_executed"
+			if r.Status == "planned" {
+				category = "planned"
+			}
+			addCoverage(report.Coverage{ID: r.ID, State: "unsupported", Files: 0, Reason: reason, Category: category})
 			if catalog.IsMandatory(sr.Severity) {
 				res.Failures = append(res.Failures, report.Failure{
 					Kind:    "coverage",
@@ -338,7 +395,7 @@ func Run(ctx context.Context, opt Options) Result {
 				Message: "无匹配源码文件：引擎 " + engineName + " 未找到适用源码",
 			})
 			for _, pr := range group {
-				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: 0, Reason: "无匹配源码文件"})
+				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: 0, Reason: "无匹配源码文件", Category: "not_executed"})
 			}
 			continue
 		}
@@ -352,7 +409,7 @@ func Run(ctx context.Context, opt Options) Result {
 			emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group), Failures: 1, Duration: time.Since(engineStart), Message: reason})
 			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, ReasonCode: fail.ReasonCode, Message: fail.Message, Severity: "error"})
 			for _, pr := range group {
-				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Reason: reason, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, ReasonCode: "engine_panic"})
+				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Reason: reason, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, ReasonCode: "engine_panic", Category: "execution_failed"})
 			}
 			continue
 		}
@@ -362,6 +419,7 @@ func Run(ctx context.Context, opt Options) Result {
 			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, Path: f.Path, RuleID: f.Rule, ReasonCode: f.ReasonCode, Message: f.Message, Severity: "error"})
 		}
 		res.Evidence = append(res.Evidence, tagEvidence(out.Evidence, opt)...)
+		res.Executions = append(res.Executions, out.Executions...)
 		taggedCaps := tagCapabilities(out.Capabilities, opt)
 		res.Capabilities = append(res.Capabilities, taggedCaps...)
 		for _, c := range taggedCaps {
@@ -427,27 +485,66 @@ func Run(ctx context.Context, opt Options) Result {
 			ds := diagsByRule[pr.Rule.ID]
 			if out.NotApplicable != nil {
 				if reason, ok := out.NotApplicable[pr.Rule.ID]; ok {
-					addCoverage(report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason})
+					addCoverage(report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason, Category: "not_executed"})
 					continue
 				}
 			}
 			switch {
 			case len(ds) > 0:
-				c := report.Coverage{ID: pr.Rule.ID, State: "findings", Files: filesCount}
+				c := report.Coverage{ID: pr.Rule.ID, State: "findings", Files: filesCount, Category: "violation"}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
+					c.Category = "partial"
 				}
 				addCoverage(c)
 			case engineFailed:
-				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证"})
+				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证", Category: "execution_failed"})
 			default:
-				c := report.Coverage{ID: pr.Rule.ID, State: "passed", Files: filesCount}
+				c := report.Coverage{ID: pr.Rule.ID, State: "passed", Files: filesCount, Category: "passed"}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
+					c.Category = "partial"
 				}
 				addCoverage(c)
 			}
 		}
+	}
+
+	// facts-v1 受限解释器：按规则单独执行并按证据完整性分类覆盖状态。
+	for _, pr := range factsRules {
+		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: 1})
+		start := time.Now()
+		wsRoot := opt.WorkspaceRoot
+		if wsRoot == "" {
+			wsRoot = opt.Root
+		}
+		out := runFactsRule(opt, pr, matched, wsRoot)
+		taggedFailures := tagFailures(out.Failures, opt)
+		res.Failures = append(res.Failures, taggedFailures...)
+		for _, f := range taggedFailures {
+			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, RuleID: f.Rule, ReasonCode: f.ReasonCode, Message: f.Message, Severity: "error"})
+		}
+		dCount := 0
+		for _, rd := range out.Diags {
+			key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
+			if seenDiag[key] {
+				continue
+			}
+			seenDiag[key] = true
+			d := report.Diagnostic{
+				ID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol,
+				Message: pr.Rule.Title, Remedy: pr.Rule.Remedy, Engine: pr.Rule.Engine, Project: opt.Project, Target: opt.Target,
+			}
+			res.Diagnostics = append(res.Diagnostics, d)
+			dCount++
+			emit(progress.Event{Kind: progress.KindDiagnostic, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, RuleID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol, Message: pr.Rule.Title})
+		}
+		addCoverage(out.Coverage)
+		if out.Evidence.Kind != "" {
+			res.Evidence = append(res.Evidence, tagEvidence([]report.Evidence{out.Evidence}, opt)...)
+		}
+		res.Executions = append(res.Executions, out.Executions...)
+		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: 1, Diagnostics: dCount, Failures: len(out.Failures), Duration: time.Since(start)})
 	}
 
 	// YF-BASE-003：必需检查未执行/无匹配/工具异常却声称通过的元规则。
@@ -527,6 +624,9 @@ func Run(ctx context.Context, opt Options) Result {
 	}
 	if res.Resolution == nil {
 		res.Resolution = []report.ResolutionEntry{}
+	}
+	if res.Executions == nil {
+		res.Executions = []report.Execution{}
 	}
 	return res
 }

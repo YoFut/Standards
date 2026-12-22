@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -101,6 +102,10 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 	tools := map[string]string{}
 	for _, name := range []string{"rustc", "cargo", "clippy"} {
 		ts, ok := opt.toolSelection(name)
+		source := "PATH"
+		if ok && ts.Source != "" {
+			source = ts.Source
+		}
 		if !ok {
 			ts, ok = fallbackProbeRustTool(name)
 		}
@@ -117,7 +122,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		}
 		tools[name] = ts.Path
 		res.Tools = append(res.Tools, report.Tool{Name: name, Version: ts.Version, Digest: ts.Digest})
-		res.Capabilities = append(res.Capabilities, report.Capability{Tool: name, Name: "rust/clippy", Installed: true, Available: true, Version: ts.Version, Digest: ts.Digest, Source: "PATH"})
+		res.Capabilities = append(res.Capabilities, report.Capability{Tool: name, Name: "rust/clippy", Installed: true, Available: true, Version: ts.Version, Digest: ts.Digest, Source: source})
 	}
 	if len(tools) < 3 {
 		return res
@@ -136,7 +141,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			}
 			continue
 		}
-		if reason := rustToolchainMismatch(root, dir, rustSelected); reason != "" {
+		if reason := rustToolchainMismatchForSpec(root, dir, rustSelected, opt.Rust); reason != "" {
 			res.Capabilities = append(res.Capabilities, report.Capability{Tool: "rust-toolchain", Name: "rust/clippy", Installed: false, Available: false, Optional: mode != "native", Reason: reason})
 			if mode == "native" {
 				res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: reason, ReasonCode: "tool_not_installed"})
@@ -154,6 +159,37 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		return res
 	}
 	defer os.RemoveAll(targetDir)
+	rustSpec := opt.Rust
+	tempCargoHome := ""
+	if rustSpec != nil && rustSpec.Configured && rustSpec.CargoHome == "" {
+		if home, herr := os.MkdirTemp("", "yofut-cargo-home-"); herr == nil {
+			tempCargoHome = home
+			defer os.RemoveAll(home)
+		}
+	}
+	buildRustEnv := func() []string {
+		env := sanitizedToolEnv()
+		if rustSpec != nil && rustSpec.Configured {
+			cargoHome := rustSpec.CargoHome
+			if cargoHome == "" {
+				cargoHome = tempCargoHome
+			}
+			if cargoHome != "" {
+				env = setEnv(env, "CARGO_HOME", cargoHome)
+			}
+			if rustSpec.RustupHome != "" {
+				env = setEnv(env, "RUSTUP_HOME", rustSpec.RustupHome)
+			}
+			if tools["rustc"] != "" {
+				binDir := filepath.Dir(tools["rustc"])
+				env = setEnv(env, "PATH", binDir+string(os.PathListSeparator)+envValue(env, "PATH"))
+				env = setEnv(env, "RUSTC", tools["rustc"])
+			}
+		}
+		env = setEnv(env, "CARGO_TARGET_DIR", targetDir)
+		env = setEnv(env, "RUST_BACKTRACE", "0")
+		return env
+	}
 	lintArgs := []string{
 		"-W", "clippy::unwrap_used", "-W", "clippy::expect_used",
 		"-W", "clippy::panic", "-W", "clippy::todo", "-W", "clippy::unimplemented", "-W", "clippy::unreachable",
@@ -198,15 +234,16 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "准备隔离 Rust 构建目录失败: " + copyErr.Error()})
 			continue
 		}
-		args := []string{"clippy", "--offline", "--quiet", "--message-format=json", "--no-deps", "--"}
+		args := []string{"clippy", "--offline", "--quiet", "--message-format=json", "--no-deps"}
+		if rustSpec != nil && rustSpec.Configured && rustSpec.Target != "" {
+			args = append(args, "--target", rustSpec.Target)
+		}
+		args = append(args, "--")
 		args = append(args, lintArgs...)
 		runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 		cmd := exec.CommandContext(runCtx, tools["cargo"], args...)
 		cmd.Dir = workDir
-		env := sanitizedToolEnv()
-		env = setEnv(env, "CARGO_TARGET_DIR", targetDir)
-		env = setEnv(env, "RUST_BACKTRACE", "0")
-		cmd.Env = env
+		cmd.Env = buildRustEnv()
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			cancel()
@@ -226,6 +263,8 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		sawError := false
 		sawJSON := false
 		sawNonEmpty := false
+		runStart := time.Now()
+		runAdded := 0
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
@@ -315,6 +354,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			}
 			seen[key] = true
 			res.Diags = append(res.Diags, rawEngineDiag{RuleID: pr.Rule.ID, Path: rel, Line: span.LineStart, Column: span.ColumnStart})
+			runAdded++
 		}
 		if scanErr := scanner.Err(); scanErr != nil {
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "读取 cargo clippy 输出失败: " + scanErr.Error(), ReasonCode: "tool_crashed"})
@@ -330,6 +370,46 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		} else if waitErr != nil && !sawError {
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "cargo clippy 执行失败: " + waitErr.Error(), ReasonCode: "tool_crashed"})
 		}
+		exitCode := 0
+		if waitErr != nil {
+			var ee *exec.ExitError
+			if errors.As(waitErr, &ee) {
+				exitCode = ee.ExitCode()
+			} else {
+				exitCode = -1
+			}
+		}
+		execEv := report.Execution{
+			Tool: "clippy", Operation: "clippy", RequestedMode: mode, ActualMode: "native",
+			Entry: tools["cargo"], Files: len(rsFiles),
+			StartedAt: runStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			DurationMs: time.Since(runStart).Milliseconds(), ExitCode: exitCode, ValidDiagnostics: runAdded,
+		}
+		if cargoTS, ok := opt.toolSelection("cargo"); ok {
+			execEv.ToolVersion, execEv.ToolDigest, execEv.Source = cargoTS.Version, cargoTS.Digest, cargoTS.Source
+		}
+		if rustSpec != nil && rustSpec.Configured {
+			execEv.ToolchainTarget = rustSpec.Target
+			if execEv.Source == "" {
+				execEv.Source = rustSpec.Provider
+			}
+			if execEv.ToolVersion == "" {
+				execEv.ToolVersion = rustSpec.CargoVersion
+			}
+		}
+		switch {
+		case runCtx.Err() == context.DeadlineExceeded:
+			execEv.ParseStatus, execEv.FailureCode = "timeout", "tool_timeout"
+		case sawNonEmpty && !sawJSON:
+			execEv.ParseStatus, execEv.FailureCode = "invalid_json", "tool_crashed"
+		case waitErr != nil && !sawError:
+			execEv.ParseStatus, execEv.FailureCode = "failed", "tool_crashed"
+		case sawError:
+			execEv.ParseStatus = "diagnostics"
+		default:
+			execEv.ParseStatus = "ok_json"
+		}
+		res.Executions = append(res.Executions, execEv)
 	}
 	res.Evidence = append(res.Evidence, report.Evidence{
 		Engine: "rust.diag", Kind: "native", Level: "compiler-diagnostics", Source: "cargo clippy --message-format=json", Native: true, Path: filepath.Base(tools["cargo"]),
@@ -381,6 +461,35 @@ func resolveRustSpanPath(workDir, manifestDir, file string) string {
 		rel = path.Join(manifestDir, rel)
 	}
 	return rel
+}
+
+// rustToolchainMismatchForSpec 在配置了隔离工具链时以配置通道为准校验项目约束。
+func rustToolchainMismatchForSpec(root, dir, selectedVersion string, spec *RustToolchainSpec) string {
+	if spec != nil && spec.Configured && spec.Channel != "" {
+		channel := readRustToolchainChannel(root, dir)
+		if channel == "" || channel == spec.Channel {
+			return ""
+		}
+		return fmt.Sprintf("项目 rust-toolchain 约束 %s 与配置工具链 %s 不一致", channel, spec.Channel)
+	}
+	return rustToolchainMismatch(root, dir, selectedVersion)
+}
+
+// readRustToolchainChannel 读取 crate 根的 rust-toolchain 通道声明。
+func readRustToolchainChannel(root, dir string) string {
+	base := root
+	if dir != "." && dir != "" {
+		base = filepath.Join(root, filepath.FromSlash(dir))
+	}
+	if data, err := os.ReadFile(filepath.Join(base, "rust-toolchain.toml")); err == nil {
+		re := regexp.MustCompile(`(?m)^\s*channel\s*=\s*"([^"]+)"`)
+		if m := re.FindStringSubmatch(string(data)); m != nil {
+			return strings.TrimSpace(m[1])
+		}
+	} else if data, err := os.ReadFile(filepath.Join(base, "rust-toolchain")); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
 }
 
 // rustToolchainMismatch 检查 crate 根 rust-toolchain 约束是否能用当前已批准上游工具链满足。

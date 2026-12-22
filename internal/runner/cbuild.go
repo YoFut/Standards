@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/YoFut/Standards/internal/trust"
 )
 
 // cCompilePlan 表示一个翻译单元的安全编译计划。
@@ -29,7 +31,7 @@ type compileDBEntry struct {
 }
 
 // buildCCompilePlan 按编译数据库、PlatformIO 目标或宿主默认生成安全编译计划。
-func buildCCompilePlan(root, rel, gccPath string) (cCompilePlan, error) {
+func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (cCompilePlan, error) {
 	dbPath := filepath.Join(root, "compile_commands.json")
 	if data, err := os.ReadFile(dbPath); err == nil {
 		var entries []compileDBEntry
@@ -66,12 +68,19 @@ func buildCCompilePlan(root, rel, gccPath string) (cCompilePlan, error) {
 			if filepath.Clean(entryAbs) != filepath.Clean(wantAbs) {
 				continue
 			}
-			return planFromCompileDB(root, entry)
+			return planFromCompileDB(root, workspaceRoot, entry)
 		}
 	}
 
-	if pioData, err := os.ReadFile(filepath.Join(root, "platformio.ini")); err == nil {
-		return planFromPlatformIO(string(pioData)), nil
+	if pio == nil {
+		if pioData, err := os.ReadFile(filepath.Join(root, "platformio.ini")); err == nil && strings.TrimSpace(string(pioData)) != "" {
+			if parsed, perr := ParsePlatformIO(root); perr == nil {
+				pio = parsed
+			}
+		}
+	}
+	if pio != nil && pio.Primary != nil {
+		return planFromPlatformIOEnv(root, pio, gccPath)
 	}
 
 	ext := strings.ToLower(filepath.Ext(rel))
@@ -233,8 +242,32 @@ func withinRootAbs(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
+// planFromPlatformIOEnv 使用解析后的 PlatformIO 环境生成带框架头文件与目标参数的编译计划。
+func planFromPlatformIOEnv(root string, pio *PIOInfo, gccPath string) (cCompilePlan, error) {
+	env := pio.Primary
+	ctx := BuildPIOCompileContext(root, pio, env)
+	for _, rej := range ctx.RejectedFlags {
+		if strings.HasPrefix(rej, "拒绝危险") {
+			return cCompilePlan{}, fmt.Errorf("PlatformIO 编译参数无效: %s", rej)
+		}
+	}
+	tool := "gcc"
+	if env.ToolchainPrefix != "" {
+		tool = env.ToolchainPrefix + "-gcc"
+	}
+	if ctx.MissingFramework != "" {
+		return cCompilePlan{Tool: tool, SkipReason: fmt.Sprintf("PlatformIO 框架头文件缺失（%s）；不执行会产生大量误报的裸编译", ctx.MissingFramework)}, nil
+	}
+	if gccPath == "" {
+		return cCompilePlan{Tool: tool, SkipReason: "缺少目标编译器 " + tool}, nil
+	}
+	args := []string{"-fsyntax-only"}
+	args = append(args, ctx.Args...)
+	return cCompilePlan{CompilerPath: gccPath, Args: args, Tool: tool}, nil
+}
+
 // planFromCompileDB 按 arguments 数组构造安全计划，禁止 shell 拼接与 command 原样执行。
-func planFromCompileDB(root string, entry compileDBEntry) (cCompilePlan, error) {
+func planFromCompileDB(root, workspaceRoot string, entry compileDBEntry) (cCompilePlan, error) {
 	if entry.Directory != "" {
 		dir := entry.Directory
 		if !filepath.IsAbs(dir) {
@@ -292,15 +325,34 @@ func planFromCompileDB(root string, entry compileDBEntry) (cCompilePlan, error) 
 	compilerPath := ""
 	toolName := "gcc"
 	if crossTool != "" {
-		// 交叉工具只允许来自系统 PATH 的已批准名称；项目内路径一律拒绝。
-		if filepath.IsAbs(compilerName) {
-			return cCompilePlan{}, fmt.Errorf("编译数据库指向未批准绝对工具路径 %q", compilerName)
+		// 交叉工具必须通过真实路径与摘要审批；未批准路径不得执行。
+		var candidate string
+		if filepath.IsAbs(compilerName) || strings.ContainsAny(compilerName, `/\`) {
+			p := compilerName
+			if !filepath.IsAbs(p) {
+				p = filepath.Join(root, filepath.FromSlash(p))
+			}
+			candidate = p
+		} else {
+			p, err := exec.LookPath(compilerName)
+			if err != nil {
+				return cCompilePlan{Tool: crossTool, SkipReason: fmt.Sprintf("编译数据库需要目标工具 %s，本机未安装；不以上述宿主 GCC 冒充交叉编译器", crossTool)}, nil
+			}
+			candidate = p
 		}
-		p, err := exec.LookPath(compilerName)
-		if err != nil {
-			return cCompilePlan{Tool: crossTool, SkipReason: fmt.Sprintf("编译数据库需要目标工具 %s，本机未安装；不以上述宿主 GCC 冒充交叉编译器", crossTool)}, nil
+		real, rerr := filepath.EvalSymlinks(candidate)
+		if rerr != nil {
+			return cCompilePlan{Tool: crossTool, SkipReason: "编译数据库编译器路径无法解析: " + candidate}, nil
 		}
-		compilerPath = p
+		real, _ = filepath.Abs(real)
+		digest, derr := fileDigestHex(real)
+		if derr != nil {
+			return cCompilePlan{Tool: crossTool, SkipReason: "读取编译数据库编译器摘要失败"}, nil
+		}
+		if !trust.IsApprovedTool(workspaceRoot, "gcc", real, digest) {
+			return cCompilePlan{Tool: crossTool, SkipReason: "编译数据库交叉编译器尚未批准: " + real}, nil
+		}
+		compilerPath = real
 		toolName = crossTool
 	} else {
 		if filepath.IsAbs(compilerName) || strings.ContainsAny(compilerName, `/\\`) {

@@ -19,20 +19,34 @@ import (
 
 // ToolSelection 表示上层执行计划批准并解析出的单个外部工具。
 type ToolSelection struct {
-	Name         string
-	Policy       string
-	Path         string
-	Version      string
-	Digest       string
-	Source       string
-	Selected     string
-	Available    bool
-	Approved     bool
-	Required     bool
-	Reason       string
-	Rejections   []string
-	Capabilities []string
-	Platform     string
+	Name           string
+	Policy         string
+	Path           string
+	Version        string
+	Digest         string
+	Source         string
+	Selected       string
+	Available      bool
+	Approved       bool
+	Required       bool
+	Reason         string
+	Rejections     []string
+	Capabilities   []string
+	Platform       string
+	RuntimePath    string
+	RuntimeVersion string
+	RuntimeDigest  string
+	EntryKind      string
+	Format         string
+	Local          bool
+	TrustedLocal   bool
+	ToolchainRoot  string
+	Channel        string
+	RustTarget     string
+	Provider       string
+	ToolchainKind  string
+	RustupHome     string
+	CargoHome      string
 }
 
 // analysisMode 返回规范化的分析模式，默认 auto。
@@ -119,6 +133,8 @@ func failureReasonCode(kind, message string) string {
 	switch kind {
 	case "parse":
 		return "parse_error"
+	case "compile":
+		return "compile_error"
 	case "package":
 		if strings.Contains(lower, "未加载到") || strings.Contains(lower, "无匹配") {
 			return "no_matching_files"

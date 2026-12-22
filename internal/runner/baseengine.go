@@ -27,6 +27,7 @@ type engineResult struct {
 	Evidence      []report.Evidence
 	Capabilities  []report.Capability
 	Resolution    []report.ResolutionEntry
+	Executions    []report.Execution
 }
 
 // analyzeBase 执行 base.policy 引擎的基础策略规则。

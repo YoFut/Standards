@@ -255,11 +255,11 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 		needGCC, ruleC5, ok5 = true, pr, true
 	}
 	if mode != "basic" && needGCC {
-		gccPath, gccVersion, gccDigest := "", "", ""
+		gccPath, gccVersion, gccDigest, gccSource := "", "", "", ""
 		unavailable := ""
 		if ts, ok := opt.toolSelection("gcc"); ok {
 			if ts.Available {
-				gccPath, gccVersion, gccDigest = ts.Path, ts.Version, ts.Digest
+				gccPath, gccVersion, gccDigest, gccSource = ts.Path, ts.Version, ts.Digest, ts.Source
 			} else {
 				unavailable = ts.Reason
 			}
@@ -268,7 +268,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			if toolErr != nil {
 				unavailable = toolErr.Error()
 			} else {
-				gccPath, gccVersion, gccDigest = tool[0].Path, tool[0].Version, tool[0].Digest
+				gccPath, gccVersion, gccDigest, gccSource = tool[0].Path, tool[0].Version, tool[0].Digest, "PATH"
 			}
 		}
 		if unavailable != "" {
@@ -276,7 +276,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			targetMissing := map[string]int{}
 			hostNeeded := 0
 			for _, f := range gccFiles {
-				plan, perr := buildCCompilePlan(root, f.Rel, "")
+				plan, perr := buildCCompilePlan(root, f.Rel, "", opt.WorkspaceRoot, opt.PIO)
 				if perr != nil {
 					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: perr.Error(), ReasonCode: "config_error"})
 					continue
@@ -317,12 +317,18 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			res.Tools = append(res.Tools, report.Tool{Name: "gcc", Version: gccVersion, Digest: gccDigest})
 			res.Capabilities = append(res.Capabilities, report.Capability{
 				Tool: "gcc", Name: "gcc/syntax-only", Installed: true, Available: true,
-				Version: gccVersion, Digest: gccDigest, Source: "PATH",
+				Version: gccVersion, Digest: gccDigest, Source: gccSource,
 			})
 			gccRan = true
 			missingTools := map[string]int{}
+			nativeStart := time.Now()
+			nativeValid := 0
+			nativeExit := 0
+			nativeParse := "ok"
+			nativeFailure := ""
+			nativeReason := ""
 			for _, f := range gccFiles {
-				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath)
+				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath, opt.WorkspaceRoot, opt.PIO)
 				if planErr != nil {
 					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: planErr.Error(), ReasonCode: "config_error"})
 					continue
@@ -342,6 +348,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				out, runErr := cmd.CombinedOutput()
 				cancel()
 				diags := parseGCCDiagnostics(string(out), f.Rel)
+				nativeValid += len(diags)
 				for _, d := range diags {
 					switch {
 					case d.option == "-Wvla":
@@ -367,7 +374,16 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 						}
 					}
 					if !hasError {
+						nativeExit = 2
+						nativeParse = "failed"
+						nativeFailure = "tool_crashed"
+						nativeReason = truncateText(string(out), 200)
 						res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: "编译器执行失败: " + truncateText(string(out), 300)})
+					} else {
+						nativeExit = 1
+						nativeParse = "diagnostics"
+						nativeFailure = "compile_error"
+						nativeReason = "存在编译诊断"
 					}
 				}
 			}
@@ -387,6 +403,18 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			}
 			res.Evidence = append(res.Evidence, report.Evidence{
 				Engine: "c.ast", Kind: "native", Level: "compiler-diagnostics", Source: "gcc/g++ -fsyntax-only", Native: true,
+			})
+			toolchainTarget := ""
+			if opt.PIO != nil && opt.PIO.Primary != nil {
+				toolchainTarget = opt.PIO.Primary.ToolchainPrefix
+			}
+			res.Executions = append(res.Executions, report.Execution{
+				Tool: "gcc", Operation: "syntax", RequestedMode: mode, ActualMode: "native",
+				ToolVersion: gccVersion, ToolDigest: gccDigest, Entry: gccPath, Source: gccSource,
+				ToolchainTarget: toolchainTarget, Files: len(gccFiles),
+				StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+				DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: nativeExit,
+				ParseStatus: nativeParse, ValidDiagnostics: nativeValid, FailureCode: nativeFailure, Reason: nativeReason,
 			})
 		}
 	}

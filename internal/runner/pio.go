@@ -1,0 +1,902 @@
+// 本文件完整解析 PlatformIO 工程：ini、default_envs、环境继承、board JSON、MCU、架构与工具链前缀。
+package runner
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// PIOBoard 表示 boards/<board>.json 的解析结果。
+type PIOBoard struct {
+	Name       string
+	MCU        string
+	Variant    string
+	ExtraFlags string
+	SourcePath string
+}
+
+// PIOEnv 表示合并继承后的 PlatformIO 环境配置。
+type PIOEnv struct {
+	Name             string
+	Extends          []string
+	Platform         string
+	Board            string
+	BoardJSON        string
+	Framework        []string
+	MCU              string
+	Variant          string
+	Architecture     string
+	ToolchainPrefix  string
+	BoardExtraFlags  []string
+	BuildFlags       []string
+	BuildUnflags     []string
+	PlatformPackages []string
+	Active           bool
+}
+
+// PIOInfo 表示一个 PlatformIO 工程的完整声明式解析结果。
+type PIOInfo struct {
+	Root        string
+	DefaultEnvs []string
+	Envs        []PIOEnv
+	Primary     *PIOEnv
+	Warnings    []string
+}
+
+type iniSection struct {
+	Name  string
+	Keys  map[string]string
+	Order []string
+}
+
+// ParsePlatformIO 解析 platformio.ini、环境继承与 board JSON；不执行任何外部程序。
+func ParsePlatformIO(root string) (*PIOInfo, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(rootAbs, "platformio.ini"))
+	if err != nil {
+		return nil, fmt.Errorf("读取 platformio.ini 失败: %w", err)
+	}
+	sections, order := parseINI(string(data))
+	info := &PIOInfo{Root: rootAbs}
+	if pioSec, ok := sections["platformio"]; ok {
+		info.DefaultEnvs = splitList(pioSec.Keys["default_envs"])
+	}
+	global := sections["env"]
+	usedAsBase := map[string]bool{}
+	envNames := []string{}
+	for _, name := range order {
+		if !strings.HasPrefix(name, "env:") {
+			continue
+		}
+		n := strings.TrimPrefix(name, "env:")
+		envNames = append(envNames, n)
+	}
+	// 解析继承链。
+	var resolve func(name string, stack []string) (map[string]string, map[string][]string, error)
+	resolve = func(name string, stack []string) (map[string]string, map[string][]string, error) {
+		for _, s := range stack {
+			if s == name {
+				return nil, nil, fmt.Errorf("PlatformIO 环境继承环: %s", strings.Join(append(stack, name), " -> "))
+			}
+		}
+		raw, ok := sections["env:"+name]
+		if !ok {
+			if alt, ok2 := sections[name]; ok2 {
+				raw = alt
+			} else {
+				return nil, nil, fmt.Errorf("PlatformIO 环境 %q 引用了不存在的 extends 目标", name)
+			}
+		}
+		keys := map[string]string{}
+		lists := map[string][]string{}
+		for _, k := range raw.Order {
+			keys[k] = raw.Keys[k]
+		}
+		for _, parent := range splitList(keys["extends"]) {
+			pn := strings.TrimPrefix(parent, "env:")
+			if pn == "" {
+				continue
+			}
+			usedAsBase[pn] = true
+			pk, pl, perr := resolve(pn, append(stack, name))
+			if perr != nil {
+				return nil, nil, perr
+			}
+			for k, v := range pk {
+				if k == "extends" {
+					continue
+				}
+				keys[k] = v
+			}
+			for k, v := range pl {
+				lists[k] = append(lists[k], v...)
+			}
+		}
+		// 子配置覆盖标量；列表字段拼接父后子。
+		for _, k := range raw.Order {
+			switch k {
+			case "build_flags", "build_unflags", "platform_packages":
+				if v := raw.Keys[k]; v != "" {
+					lists[k] = append(lists[k], v)
+				}
+			}
+		}
+		return keys, lists, nil
+	}
+	for _, name := range envNames {
+		merged, lists, rerr := resolve(name, nil)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if global != nil {
+			// [env] 全局段位于继承链之上，作为缺省值。
+			for k, v := range global.Keys {
+				if _, exists := merged[k]; !exists {
+					merged[k] = v
+				}
+			}
+			for _, k := range []string{"build_flags", "build_unflags", "platform_packages"} {
+				if v := global.Keys[k]; v != "" {
+					lists[k] = append([]string{v}, lists[k]...)
+				}
+			}
+		}
+		env := PIOEnv{Name: name, Active: true}
+		env.Extends = splitList(merged["extends"])
+		env.Platform = strings.TrimSpace(merged["platform"])
+		env.Board = strings.TrimSpace(merged["board"])
+		env.Framework = splitList(merged["framework"])
+		env.BuildFlags = splitListTokens(lists["build_flags"])
+		env.BuildUnflags = splitListTokens(lists["build_unflags"])
+		env.PlatformPackages = splitCommaList(lists["platform_packages"])
+		board, berr := resolvePIOBoard(rootAbs, env.Board)
+		if berr != nil {
+			info.Warnings = append(info.Warnings, fmt.Sprintf("环境 %s: %v", name, berr))
+		}
+		if board != nil {
+			env.BoardJSON = board.SourcePath
+			env.BoardExtraFlags = shellSplit(board.ExtraFlags)
+			env.MCU = strings.TrimSpace(merged["board_build.mcu"])
+			if env.MCU == "" {
+				env.MCU = board.MCU
+			}
+			env.Variant = strings.TrimSpace(merged["board_build.variant"])
+			if env.Variant == "" {
+				env.Variant = board.Variant
+			}
+		} else {
+			env.MCU = strings.TrimSpace(merged["board_build.mcu"])
+			env.Variant = strings.TrimSpace(merged["board_build.variant"])
+		}
+		if override := strings.TrimSpace(merged["board_build.extra_flags"]); override != "" {
+			env.BoardExtraFlags = append(env.BoardExtraFlags, shellSplit(override)...)
+		}
+		env.Architecture, env.ToolchainPrefix, _ = MCUTarget(env.MCU)
+		env.Active = false
+		info.Envs = append(info.Envs, env)
+	}
+	if len(info.DefaultEnvs) > 0 {
+		for i := range info.Envs {
+			for _, d := range info.DefaultEnvs {
+				if info.Envs[i].Name == d {
+					info.Envs[i].Active = true
+					break
+				}
+			}
+		}
+	} else {
+		for i := range info.Envs {
+			if usedAsBase[info.Envs[i].Name] && info.Envs[i].Board == "" && info.Envs[i].MCU == "" {
+				info.Envs[i].Active = false
+			}
+		}
+	}
+	for i := range info.Envs {
+		if info.Envs[i].Active {
+			envCopy := info.Envs[i]
+			info.Primary = &envCopy
+			break
+		}
+	}
+	if info.Primary == nil && len(info.Envs) > 0 {
+		envCopy := info.Envs[0]
+		info.Primary = &envCopy
+	}
+	return info, nil
+}
+
+// parseINI 解析 PlatformIO INI，支持多行缩进值与注释。
+func parseINI(content string) (map[string]*iniSection, []string) {
+	sections := map[string]*iniSection{}
+	var order []string
+	var cur *iniSection
+	curKey := ""
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	for _, raw := range lines {
+		line := strings.TrimRight(raw, "\r")
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, ";") || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if strings.HasPrefix(trim, "[") && strings.HasSuffix(trim, "]") && !strings.Contains(trim, "=") {
+			name := strings.TrimSpace(trim[1 : len(trim)-1])
+			sec, ok := sections[name]
+			if !ok {
+				sec = &iniSection{Name: name, Keys: map[string]string{}}
+				sections[name] = sec
+				order = append(order, name)
+			}
+			cur = sec
+			curKey = ""
+			continue
+		}
+		if cur == nil {
+			continue
+		}
+		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
+		if idx := strings.Index(trim, "="); idx > 0 && !indented {
+			key := strings.TrimSpace(trim[:idx])
+			val := strings.TrimSpace(trim[idx+1:])
+			val = stripInlineComment(val)
+			if _, exists := cur.Keys[key]; !exists {
+				cur.Order = append(cur.Order, key)
+			}
+			cur.Keys[key] = val
+			curKey = key
+			continue
+		}
+		if indented && curKey != "" {
+			cur.Keys[curKey] = strings.TrimSpace(cur.Keys[curKey] + " " + stripInlineComment(trim))
+		}
+	}
+	return sections, order
+}
+
+func stripInlineComment(s string) string {
+	inQuote := byte(0)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuote != 0 {
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if (c == ';' || c == '#') && (i == 0 || s[i-1] == ' ' || s[i-1] == '\t') {
+			return strings.TrimSpace(s[:i])
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+// splitList 拆分逗号/空白分隔的标量列表。
+func splitList(s string) []string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// splitCommaList 拆分逗号列表（保留含空格的 link: 路径），无逗号时按空白拆分。
+func splitCommaList(values []string) []string {
+	var out []string
+	for _, raw := range values {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		var parts []string
+		if strings.Contains(raw, ",") {
+			parts = strings.Split(raw, ",")
+		} else {
+			parts = []string{raw}
+		}
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// splitListTokens 将若干值行合并后做 shell 风格分词。
+func splitListTokens(values []string) []string {
+	var out []string
+	for _, v := range values {
+		out = append(out, shellSplit(v)...)
+	}
+	return out
+}
+
+// shellSplit 进行受限引号分词，不执行任何 shell 展开。
+func shellSplit(s string) []string {
+	var out []string
+	var sb strings.Builder
+	inQuote := byte(0)
+	flush := func() {
+		if sb.Len() > 0 {
+			out = append(out, sb.String())
+			sb.Reset()
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inQuote != 0 {
+			if c == inQuote {
+				inQuote = 0
+				continue
+			}
+			if c == '\\' && inQuote == '"' && i+1 < len(s) {
+				i++
+				sb.WriteByte(s[i])
+				continue
+			}
+			sb.WriteByte(c)
+			continue
+		}
+		switch c {
+		case '"', '\'':
+			inQuote = c
+		case ' ', '\t':
+			flush()
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	flush()
+	return out
+}
+
+// resolvePIOBoard 依优先级查找 boards/<board>.json：项目 boards/、核心平台、包目录。
+func resolvePIOBoard(root, board string) (*PIOBoard, error) {
+	board = strings.TrimSpace(board)
+	if board == "" {
+		return nil, fmt.Errorf("缺少 board 声明")
+	}
+	if strings.ContainsAny(board, "/\\:") || strings.Contains(board, "..") {
+		return nil, fmt.Errorf("board 名称非法: %q", board)
+	}
+	var candidates []string
+	candidates = append(candidates, filepath.Join(root, "boards", board+".json"))
+	for _, core := range platformIOCoreDirs() {
+		platPattern := filepath.Join(core, "platforms")
+		if entries, err := os.ReadDir(platPattern); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					candidates = append(candidates, filepath.Join(platPattern, e.Name(), "boards", board+".json"))
+				}
+			}
+		}
+		pkgPattern := filepath.Join(core, "packages")
+		if entries, err := os.ReadDir(pkgPattern); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					candidates = append(candidates, filepath.Join(pkgPattern, e.Name(), "boards", board+".json"))
+				}
+			}
+		}
+	}
+	for _, pkg := range platformIOPackageRoots() {
+		candidates = append(candidates, filepath.Join(pkg, "boards", board+".json"))
+		if entries, err := os.ReadDir(pkg); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					candidates = append(candidates, filepath.Join(pkg, e.Name(), "boards", board+".json"))
+				}
+			}
+		}
+	}
+	for _, cand := range candidates {
+		st, err := os.Stat(cand)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		data, rerr := os.ReadFile(cand)
+		if rerr != nil {
+			continue
+		}
+		var raw struct {
+			Name  string `json:"name"`
+			Build struct {
+				MCU        string          `json:"mcu"`
+				Variant    string          `json:"variant"`
+				ExtraFlags json.RawMessage `json:"extra_flags"`
+			} `json:"build"`
+		}
+		if jerr := json.Unmarshal(data, &raw); jerr != nil {
+			return nil, fmt.Errorf("board 定义 %s 解析失败: %v", filepath.Base(cand), jerr)
+		}
+		b := &PIOBoard{Name: raw.Name, MCU: strings.TrimSpace(raw.Build.MCU), Variant: strings.TrimSpace(raw.Build.Variant), SourcePath: cand}
+		if b.Name == "" {
+			b.Name = board
+		}
+		extra := strings.TrimSpace(string(raw.Build.ExtraFlags))
+		if strings.HasPrefix(extra, "[") {
+			var list []string
+			if json.Unmarshal(raw.Build.ExtraFlags, &list) == nil {
+				b.ExtraFlags = strings.Join(list, " ")
+			}
+		} else if extra != "" && extra != "null" {
+			var s string
+			if json.Unmarshal(raw.Build.ExtraFlags, &s) == nil {
+				b.ExtraFlags = s
+			}
+		}
+		return b, nil
+	}
+	return nil, fmt.Errorf("未找到 board 定义 %s.json", board)
+}
+
+// platformIOPackageRoots 返回 PlatformIO 包目录优先级列表。
+func platformIOPackageRoots() []string {
+	var roots []string
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return
+		}
+		abs = filepath.Clean(abs)
+		for _, existing := range roots {
+			if samePathFold(existing, abs) {
+				return
+			}
+		}
+		roots = append(roots, abs)
+	}
+	if v := os.Getenv("PLATFORMIO_PACKAGES_DIR"); v != "" {
+		add(v)
+	}
+	if v := os.Getenv("PLATFORMIO_CORE_DIR"); v != "" {
+		add(filepath.Join(v, "packages"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".platformio", "packages"))
+	}
+	return roots
+}
+
+// platformIOCoreDirs 返回 PlatformIO 核心目录候选。
+func platformIOCoreDirs() []string {
+	var dirs []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		abs, _ := filepath.Abs(p)
+		abs = filepath.Clean(abs)
+		for _, existing := range dirs {
+			if samePathFold(existing, abs) {
+				return
+			}
+		}
+		dirs = append(dirs, abs)
+	}
+	if v := os.Getenv("PLATFORMIO_CORE_DIR"); v != "" {
+		add(v)
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		add(filepath.Join(home, ".platformio"))
+	}
+	return dirs
+}
+
+// MCUTarget 将 MCU 映射为架构显示名与工具链前缀（常见 ESP32 系列初始适配）。
+func MCUTarget(mcu string) (architecture, prefix string, ok bool) {
+	n := strings.ToLower(strings.TrimSpace(mcu))
+	n = strings.NewReplacer("-", "", "_", "", " ", "").Replace(n)
+	switch {
+	case n == "":
+		return "", "", false
+	case strings.HasPrefix(n, "esp32s3"):
+		return "Xtensa", "xtensa-esp32s3-elf", true
+	case strings.HasPrefix(n, "esp32s2"):
+		return "Xtensa", "xtensa-esp32s2-elf", true
+	case strings.HasPrefix(n, "esp32c3"), strings.HasPrefix(n, "esp32c6"), strings.HasPrefix(n, "esp32h2"):
+		return "RISC-V", "riscv32-esp-elf", true
+	case strings.HasPrefix(n, "esp32p4"):
+		return "RISC-V", "riscv32-esp-elf", true
+	case strings.HasPrefix(n, "esp32"):
+		return "Xtensa", "xtensa-esp32-elf", true
+	case strings.HasPrefix(n, "stm32"), strings.HasPrefix(n, "rp2040"):
+		return "ARM", "arm-none-eabi", true
+	case strings.HasPrefix(n, "atmega"), strings.HasPrefix(n, "attiny"):
+		return "AVR", "avr", true
+	default:
+		return "", "", false
+	}
+}
+
+// MCUDisplayName 返回 MCU 的展示名称。
+func MCUDisplayName(mcu string) string {
+	n := strings.ToLower(strings.TrimSpace(mcu))
+	switch {
+	case strings.HasPrefix(n, "esp32s3"):
+		return "ESP32-S3"
+	case strings.HasPrefix(n, "esp32s2"):
+		return "ESP32-S2"
+	case strings.HasPrefix(n, "esp32c3"):
+		return "ESP32-C3"
+	case strings.HasPrefix(n, "esp32c6"):
+		return "ESP32-C6"
+	case strings.HasPrefix(n, "esp32h2"):
+		return "ESP32-H2"
+	case strings.HasPrefix(n, "esp32p4"):
+		return "ESP32-P4"
+	case strings.HasPrefix(n, "esp32"):
+		return "ESP32"
+	default:
+		return strings.ToUpper(mcu)
+	}
+}
+
+// PIOCompileContext 表示 PlatformIO 编译参数与框架头文件解析结果。
+type PIOCompileContext struct {
+	Args             []string
+	IncludeDirs      []string
+	Defines          []string
+	MissingFramework string
+	RejectedFlags    []string
+}
+
+// BuildPIOCompileContext 构造包含框架头文件、宏定义与目标参数的受限编译参数。
+func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileContext {
+	var ctx PIOCompileContext
+	if info == nil || env == nil {
+		ctx.MissingFramework = "PlatformIO 环境未解析"
+		return ctx
+	}
+	rootAbs, _ := filepath.Abs(root)
+	pkgRoots := platformIOPackageRoots()
+	allowedRoots := append([]string{}, pkgRoots...)
+	for _, core := range platformIOCoreDirs() {
+		allowedRoots = append(allowedRoots, core)
+	}
+	allowedRoots = append(allowedRoots, rootAbs)
+	// 项目 platform_packages 中的 link: 路径。
+	var linkDirs []string
+	for _, pp := range env.PlatformPackages {
+		if strings.HasPrefix(pp, "link:") {
+			rel := strings.TrimSpace(strings.TrimPrefix(pp, "link:"))
+			if rel == "" || filepath.IsAbs(rel) {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "platform_packages link 路径非法: "+pp)
+				continue
+			}
+			abs := filepath.Join(rootAbs, filepath.FromSlash(rel))
+			if !withinRootAbs(rootAbs, abs) {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "platform_packages link 路径越界: "+pp)
+				continue
+			}
+			linkDirs = append(linkDirs, abs)
+		}
+	}
+	pkgRoots = append(linkDirs, pkgRoots...)
+	allowedRoots = append(allowedRoots, linkDirs...)
+	// 项目 include/src。
+	for _, rel := range []string{"include", "src"} {
+		dir := filepath.Join(rootAbs, rel)
+		if st, err := os.Stat(dir); err == nil && st.IsDir() {
+			ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
+		}
+	}
+	// 框架头文件与宏。
+	fwDirs, missing := resolveFrameworkDirs(pkgRoots, env)
+	if missing != "" {
+		ctx.MissingFramework = missing
+	}
+	for _, dir := range fwDirs {
+		ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
+	}
+	lowerFW := map[string]bool{}
+	for _, f := range env.Framework {
+		lowerFW[strings.ToLower(strings.TrimSpace(f))] = true
+	}
+	if lowerFW["arduino"] {
+		ctx.Defines = append(ctx.Defines, "-DARDUINO=10812")
+	}
+	if lowerFW["espidf"] {
+		ctx.Defines = append(ctx.Defines, "-DESP_PLATFORM")
+	}
+	if lowerFW["espidf"] {
+		norm := strings.ToUpper(strings.NewReplacer("-", "", "_", "").Replace(env.MCU))
+		if norm != "" {
+			ctx.Defines = append(ctx.Defines, "-DCONFIG_IDF_TARGET_"+norm)
+		}
+	}
+	if len(env.Framework) > 0 {
+		ctx.Defines = append(ctx.Defines, "-DPLATFORMIO=60100")
+	}
+	// 合并 build_flags 与 board extra_flags，应用 build_unflags。
+	rawFlags := append([]string{}, env.BuildFlags...)
+	rawFlags = append(rawFlags, env.BoardExtraFlags...)
+	var flags []string
+	for _, tok := range rawFlags {
+		if containsStringExact(env.BuildUnflags, tok) {
+			continue
+		}
+		flags = append(flags, tok)
+	}
+	// 受限解析标志。
+	for i := 0; i < len(flags); i++ {
+		tok := flags[i]
+		if tok == "" {
+			continue
+		}
+		switch {
+		case tok == "-I" || tok == "-isystem":
+			if i+1 >= len(flags) {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, tok+" 缺少路径")
+				continue
+			}
+			i++
+			if dir, ok := resolveAllowedInclude(rootAbs, allowedRoots, flags[i]); ok {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
+			} else {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "包含路径越界: "+flags[i])
+			}
+		case strings.HasPrefix(tok, "-I") && len(tok) > 2:
+			if dir, ok := resolveAllowedInclude(rootAbs, allowedRoots, tok[2:]); ok {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
+			} else {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "包含路径越界: "+tok)
+			}
+		case strings.HasPrefix(tok, "-isystem") && len(tok) > len("-isystem"):
+			val := strings.TrimPrefix(strings.TrimPrefix(tok, "-isystem"), "=")
+			if dir, ok := resolveAllowedInclude(rootAbs, allowedRoots, val); ok {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
+			} else {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "包含路径越界: "+tok)
+			}
+		case strings.HasPrefix(tok, "-D") || strings.HasPrefix(tok, "-U"):
+			if len(tok) > 2 && !strings.ContainsAny(tok, "\x00") {
+				ctx.Defines = appendUnique(ctx.Defines, tok)
+			}
+		case strings.HasPrefix(tok, "-std="), strings.HasPrefix(tok, "-m"), strings.HasPrefix(tok, "-W"), strings.HasPrefix(tok, "-f"):
+			if isDangerousPIOFlag(tok) {
+				ctx.RejectedFlags = append(ctx.RejectedFlags, "拒绝危险编译参数: "+tok)
+				continue
+			}
+			ctx.Args = appendUnique(ctx.Args, tok)
+		case strings.HasPrefix(tok, "-O"):
+			// 语法检查忽略优化等级。
+		default:
+			ctx.RejectedFlags = append(ctx.RejectedFlags, "忽略未知编译参数: "+tok)
+		}
+	}
+	for _, inc := range ctx.IncludeDirs {
+		ctx.Args = append(ctx.Args, "-I"+inc)
+	}
+	for _, def := range ctx.Defines {
+		if strings.HasPrefix(def, "-D") || strings.HasPrefix(def, "-U") {
+			ctx.Args = append(ctx.Args, def)
+		}
+	}
+	return ctx
+}
+
+func isDangerousPIOFlag(tok string) bool {
+	lower := strings.ToLower(tok)
+	for _, bad := range []string{"@", "-fplugin", "-specs", "-wrapper", "-save-temps", "-fdump", "-fprofile", "-ftest-coverage", "-coverage", "-mllvm"} {
+		if strings.HasPrefix(lower, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveAllowedInclude(root string, allowed []string, val string) (string, bool) {
+	val = strings.TrimSpace(strings.Trim(val, `"'`))
+	if val == "" || strings.HasPrefix(val, "-") {
+		return "", false
+	}
+	p := val
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(root, filepath.FromSlash(p))
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", false
+	}
+	for _, a := range allowed {
+		if withinRootAbs(a, abs) {
+			if st, serr := os.Stat(abs); serr == nil && st.IsDir() {
+				return filepath.Clean(abs), true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}
+
+// resolveFrameworkDirs 在包目录中定位 Arduino/ESP-IDF 框架头文件目录。
+func resolveFrameworkDirs(pkgRoots []string, env *PIOEnv) ([]string, string) {
+	var dirs []string
+	for _, fw := range env.Framework {
+		name := strings.ToLower(strings.TrimSpace(fw))
+		switch name {
+		case "arduino":
+			pkg := findPackageDir(pkgRoots, func(base string) bool {
+				return strings.HasPrefix(base, "framework-arduinoespressif32") || strings.HasPrefix(base, "framework-arduino")
+			})
+			if pkg == "" {
+				return nil, "缺少 framework-arduino 包（无法获取 Arduino 头文件目录）"
+			}
+			for _, inc := range arduinoIncludeDirs(pkg, env) {
+				dirs = appendUnique(dirs, inc)
+			}
+		case "espidf":
+			pkg := findPackageDir(pkgRoots, func(base string) bool {
+				return strings.HasPrefix(base, "framework-espidf")
+			})
+			if pkg == "" {
+				return nil, "缺少 framework-espidf 包（无法获取 ESP-IDF 头文件目录）"
+			}
+			comps := filepath.Join(pkg, "components")
+			if entries, err := os.ReadDir(comps); err == nil {
+				for _, e := range entries {
+					if !e.IsDir() {
+						continue
+					}
+					base := filepath.Join(comps, e.Name())
+					if inc := filepath.Join(base, "include"); isDir(inc) {
+						dirs = appendUnique(dirs, inc)
+					}
+					// 常见组件二级 include（如 components/esp_common/include）。
+					if subs, err2 := os.ReadDir(base); err2 == nil {
+						for _, sub := range subs {
+							if sub.IsDir() && sub.Name() != "include" {
+								if inc := filepath.Join(base, sub.Name(), "include"); isDir(inc) {
+									dirs = appendUnique(dirs, inc)
+								}
+							}
+						}
+					}
+				}
+			}
+			for _, cand := range []string{
+				filepath.Join(pkg, "components", "include"),
+				filepath.Join(pkg, "tools", "sdk", env.MCU, "include"),
+			} {
+				if isDir(cand) {
+					dirs = appendUnique(dirs, cand)
+				}
+			}
+		default:
+			// 其他框架：按 framework-<name> 包提供 include 目录。
+			if name == "" {
+				continue
+			}
+			pkg := findPackageDir(pkgRoots, func(base string) bool {
+				return base == "framework-"+name || strings.HasPrefix(base, "framework-"+name+"-")
+			})
+			if pkg == "" {
+				return nil, "缺少 framework-" + name + " 包（无法获取框架头文件目录）"
+			}
+			for _, cand := range []string{"include", "cores", "src"} {
+				if d := filepath.Join(pkg, cand); isDir(d) {
+					dirs = appendUnique(dirs, d)
+				}
+			}
+		}
+	}
+	sort.Strings(dirs)
+	return dirs, ""
+}
+
+func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
+	var dirs []string
+	cores := filepath.Join(pkg, "cores")
+	if isDir(filepath.Join(cores, "esp32")) {
+		dirs = append(dirs, filepath.Join(cores, "esp32"))
+	} else if entries, err := os.ReadDir(cores); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				dirs = append(dirs, filepath.Join(cores, e.Name()))
+			}
+		}
+	}
+	if env.Variant != "" {
+		if d := filepath.Join(pkg, "variants", env.Variant); isDir(d) {
+			dirs = append(dirs, d)
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Join(pkg, "libraries")); err == nil {
+		count := 0
+		for _, e := range entries {
+			if !e.IsDir() || count >= 400 {
+				continue
+			}
+			base := filepath.Join(pkg, "libraries", e.Name())
+			if isDir(base) {
+				dirs = append(dirs, base)
+				count++
+			}
+			if src := filepath.Join(base, "src"); isDir(src) {
+				dirs = append(dirs, src)
+			}
+		}
+	}
+	for _, cand := range []string{
+		filepath.Join(pkg, "tools", "sdk", env.MCU, "include"),
+		filepath.Join(pkg, "tools", "sdk", "include"),
+		filepath.Join(pkg, "tools", "sdk", "esp32", "include"),
+	} {
+		if isDir(cand) {
+			dirs = append(dirs, cand)
+		}
+	}
+	return dirs
+}
+
+func findPackageDir(roots []string, match func(base string) bool) string {
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			base := strings.ToLower(n)
+			if match(base) {
+				return filepath.Join(root, n)
+			}
+		}
+	}
+	return ""
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+func appendUnique(list []string, v string) []string {
+	if v == "" {
+		return list
+	}
+	for _, e := range list {
+		if samePathFold(e, v) {
+			return list
+		}
+	}
+	return append(list, v)
+}
+
+func containsStringExact(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
