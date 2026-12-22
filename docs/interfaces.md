@@ -161,3 +161,16 @@ exclude = ["vendor/**"]
 - 交叉编译器优先级：用户显式 `[toolchains.gcc].path`（失败不回退）> 可信 `compile_commands.json`（编译器路径须真实路径+摘要批准）> 项目 `platform_packages` > `PLATFORMIO_PACKAGES_DIR` > `PLATFORMIO_CORE_DIR/packages` > `~/.platformio/packages` > 系统 PATH。候选必须验证 `--version`、`-dumpmachine` 目标三元组（以实际输出为权威，不凭文件名）、真实路径不越界与摘要批准；未批准只报告并聚合警告。
 - PlatformIO 编译参数：按环境注入框架头文件目录（Arduino `cores/<arch>`、`variants/<variant>`、`libraries/*[/src]`、SDK include；ESP-IDF `components/*/include` 及二级 include）、项目 `include`/`src`、安全 `build_flags`（`-D/-U/-I/-isystem/-std/-m/-W/-f` 白名单，拒绝 `@`、`-fplugin`、`-specs`、`-o`、`-MF` 等危险参数）、`build_unflags` 移除、board `extra_flags` 与框架宏（`ARDUINO`、`ESP_PLATFORM`、`CONFIG_IDF_TARGET_*`、`PLATFORMIO`）。缺失框架包时不执行裸语法编译，避免大量缺失头文件误报。
 - 未批准交叉编译器在 auto 模式保留基础分析并输出一次聚合警告：`已发现 <MCU> 交叉编译器，尚未批准` 与 `影响 N 个翻译单元，已使用基础分析`；native 模式报告工具根因并阻断。终端树按工程显示 PlatformIO/Rust 环境、MCU、架构、工具链、Channel/Target/Provider。
+
+
+## M6.2 本地分析计划与嵌入式复验
+
+- 计划契约：本地策略根 `plans/<ID>.json`（schema=1，仅同来源、同 ID、facts-v1 规则）。严格解析（≤1 MiB、深度 32、步骤 ≤256，拒绝未知字段/重复键/浮点/危险 glob）：`include` 非空且只能缩小目标范围；`steps` 非空，每步固定 `op/cases/args/outputs`；所有规则场景不重不漏分派一次；`outputs[case]` 字段集合精确等于该场景断言字段与 `same/different` 右字段并集；空 `cases` 表示补充静态检查（违规直接关联原规则 ID）；`example` 仅允许 path/hit/pass 字符串且不参与生产执行。
+- 受限操作：`call.argument`、`call.exempt`、`symbol.exempt`、`symbol.forbid`、`module.edges`、`graph.reachable`、`flow.cast`、`flow.sinks`、`flow.dominates`、`flow.parser`、`flow.guard`、`flow.lifecycle`、`flow.mapping`、`abi.signature`、`artifact.digest/layout/image/link`、`evidence.bound`。不支持的操作/参数/证明能力显式失败；空对象集、未知调用链、缺失批准清单/基线/谓词不得填 0 通过，可信命中仍保留。
+- 批准输入清单：`<policy root>/inputs/manifest.json`，schema=1，`inputs[{name,path,digest,kind}]`；路径须为工作区内普通文件且摘要真实匹配；`kind` 区分 `elf/map/csv/json/manifest/digest-manifest/files/text`。产物操作只读取该清单批准的文件；`baseline=approved`、`allowlist`、批准入口集合等按名称引用清单或 `<ruleID>-baseline`。
+- 证据与缺口：缺文件 `evidence_missing`、文件/记录损坏 `evidence_corrupt`、采集器未批准 `collector_unapproved`、规则/源码摘要过期 `evidence_expired`、路径/摘要/结构非法 `evidence_invalid`、缺批准输入 `input_missing`、缺基线 `baseline_missing`、空作用域 `scope_empty`、未知边 `unknown_edges`、守卫不可证明 `guard_unproven` 等；覆盖层保留顶层 `evidence_incomplete` 兼容值，原因文本与 failure `reasonCode` 给出具体码。文件级缺口每规则聚合一次，不逐场景级联；缺场景时保留其他可信场景命中；缺失/不可信证据绝不对空输入求值。
+- 锁与迁移：`localSources[].plansDigest` 覆盖 `plans/*.json` 相对路径与内容（无计划省略以兼容旧锁）。旧锁缺 `plansDigest` 或计划变化时：冻结/发布阻断；普通检查提示待迁移、仍执行诊断、标记不可发布且不改写锁；删除/替换计划同样纳入校验；`lock --update` 显式迁移。
+- 执行与缓存：每目标一次 facts/plan 进度组、一次源码摘要；目标快照内按路径缓存词法/调用解析，规则结果按 ID 独立；文本默认按原因码聚合缺失证据故障；`--verbose`/JSON 保留拒绝明细与全部独立规则状态。
+- 工具候选：`report.resolution[]` 新增 `candidateCount/eligibleCount/rejectedCount/nextStep`，未批准缓存候选项以元数据登记但不探测不执行；文本默认每工具一条候选摘要，拒绝路径仅在 `--verbose`/`doctor --deep`/JSON 展开；能力进度事件键为 工程/目标/工具/能力/状态/原因，重复事件抑制。
+- PlatformIO 扩展：支持 `[platformio] boards_dir`（工作区内安全目录）、`${env.X}`/`${section.key}`/`${platformio.X}`/`${this.X}` 变量展开（循环与未解析单列警告）、列表变量展开；多环境均在观测树分别报告；`board_build.mcu` 与开发板 `build.mcu` 冲突单列并按显式覆盖；`build_flags` 列表变量按空白展开。
+- Rust/嵌入式证据：项目 `rust-toolchain.toml`、`rust/.cargo/config.toml` 的 target 与 `.tools/rustup`、`.tools/cargo` 可自动发现为项目隔离候选（自定义别名仅在工具真实路径+摘要获 `trust approve-tool` 后执行，未批准只报告）；`clippy-driver` 存在时同样核验真实路径与摘要；`report.executions[]` 新增 `args/includes/macros`，GCC 证据记录实际 `-dumpmachine`、编译参数、包含目录与宏；缺失生成头单独分类 `missing_generated_header`。

@@ -1,6 +1,6 @@
 # 验收矩阵
 
-当前执行 [M6.2 全阶段开发](m6.2-agent.md)，参照[技术设计](m6.2.md)、[分析计划契约](m6.2-plans.md)及 [Y01–Y24 验收规范](m6.2-acceptance.md)。
+当前执行 [M6.2 全阶段开发](m6.2-agent.md)，参照[技术设计](m6.2.md)、[分析计划契约](m6.2-plans.md)、[Y01–Y24 验收规范](m6.2-acceptance.md) 与 [M6.2 进度](m6.2-progress.md)。
 
 上一轮按 [M6.1 连续开发指令](m6.1-agent.md)、[技术设计](m6.1.md)和 [X01–X14 验收](m6.1-acceptance.md)执行。保留 M6 回归要求。
 

@@ -39,16 +39,16 @@ Invoke-Step "contract self-check" {
 }
 Invoke-Step "compatibility check" { ./yofut.exe compatibility check | Out-Null }
 Invoke-Step "package-local" {
-    go run ./cmd/yofut-package -root . -out .tmp_overnight/m6.1-dist -version 0.6.1-dev | Out-Null
+    go run ./cmd/yofut-package -root . -out .tmp_overnight/m6.2-dist -version 0.6.2-dev | Out-Null
 }
 Invoke-Step "verify-distribution" {
-    go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6.1-dist | Out-Null
+    go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6.2-dist | Out-Null
 }
 
 Write-Host "== Windows 解压冒烟（中文空格路径）=="
 $smoke = Join-Path ([IO.Path]::GetTempPath()) ("yofut 解压冒烟 " + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $smoke | Out-Null
-Expand-Archive -Path ".tmp_overnight/m6.1-dist/yofut_0.6.1-dev_windows_amd64.zip" -DestinationPath $smoke -Force
+Expand-Archive -Path ".tmp_overnight/m6.2-dist/yofut_0.6.2-dev_windows_amd64.zip" -DestinationPath $smoke -Force
 & (Join-Path $smoke "yofut.exe") version | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "FAIL: Windows 解压 version"; exit $LASTEXITCODE }
 & (Join-Path $smoke "yofut.exe") rules | Out-Null
@@ -73,7 +73,7 @@ Write-Host "== Linux 归档冒烟（WSL 可用时）=="
 $wsl = Get-Command wsl -ErrorAction SilentlyContinue
 if ($wsl) {
     $distro = if ($env:YOFUT_WSL_DISTRO) { $env:YOFUT_WSL_DISTRO } else { "Ubuntu-24.04" }
-    $archiveWin = (Resolve-Path ".tmp_overnight/m6.1-dist/yofut_0.6.1-dev_linux_amd64.tar.gz").Path -replace '\\', '/'
+    $archiveWin = (Resolve-Path ".tmp_overnight/m6.2-dist/yofut_0.6.2-dev_linux_amd64.tar.gz").Path -replace '\\', '/'
     $archiveUnix = (& wsl -d $distro -- wslpath -a -u "$archiveWin").Trim()
     $script = @'
 set -e
