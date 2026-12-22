@@ -40,7 +40,7 @@
 | W14 | PASS | 项目内伪工具不执行、编译数据库无效 JSON/越界拒绝、符号链接工程根拒绝、过量输出受限、Clippy 无效 JSON 协议退出 2 |
 | W15 | PASS | 两工程共享头文件按目标独立保留并稳定去重；重复运行诊断顺序稳定；报告无绝对路径 |
 | W16 | PASS | 既有 A01–A18、L01–L06 测试全部通过；62 条公共规则在 auto 与 basic 夹具均正反例区分；规则注册与状态核对 |
-| W17 | PASS（Windows）/ PASS（WSL Linux 运行时冒烟） | 新候选包 Windows zip 与 WSL Linux tar.gz 校验/解压/中文空格路径绝对路径调用 `version/rules/init/check basic/auto` 通过；Linux 未重复完整 go test 矩阵（另由 WSL 验收脚本尝试记录） |
+| W17 | PASS（Windows）/ PASS（WSL Linux 运行时冒烟） | 新候选包 Windows zip 与 WSL Linux tar.gz 校验/解压/中文空格路径绝对路径调用 `version/rules/init/check basic/auto` 通过；尝试在 WSL 运行 `go test ./...` 时因 WSL 未安装 `rustc`，Rust 规则夹具 `lock --update` 返回 2（环境阻塞，不宣称完整 Linux 矩阵通过） |
 | W18 | PASS（私有只读联调） | 两个批准业务仓库仅用解压候选 EXE 与绝对路径执行，前后 HEAD/工作区/配置/锁/源码清单摘要一致；私有规则 9+22 条全部 `planned` 保持 `unsupported`，无发布资格；旧锁未改写；私有报告与原始证据仅在私有目录 |
 | W19 | PASS | `compatibility matrix/check`；补丁样本变化不改变适配器摘要；系列/能力变化改变摘要；已实测/真实失败/未实测（仅探测）/未实测分开；非法矩阵拒绝 |
 | W20 | PASS | 无工具环境默认 auto 完成基础扫描；加入真实批准工具后出现 native 证据与工具版本且 YF-GO-009 计数不重复，源码不变 |
@@ -56,7 +56,7 @@
 | Vue SFC | 合成 SFC | W01/W10/W11 | 2.7/3.4/3.5、vue-tsc/TS 配对未验证 |
 | Rust/Cargo/Clippy | rustc/cargo/clippy 1.96.0（Windows） | W14、A15、W18（自定义工具链识别） | 1.75/1.80/1.85/1.90/1.95/1.100 与 Xtensa 定制线未实测 |
 | GCC/G++ | 15.2.0（MinGW，Windows） | W12、A14、W18（宿主工具不冒充交叉工具） | 8.x/10–14/16.x、Clang 14.x–23.x 与 Xtensa 交叉编译器未实测 |
-| 平台 | Windows 11 amd64 全量测试；WSL Ubuntu-24.04 候选二进制冒烟 | accept 日志 | macOS/arm64 未验证；Linux 全量测试状态见最终日志 |
+| 平台 | Windows 11 amd64 全量测试；WSL Ubuntu-24.04 候选二进制冒烟 | accept 日志、`.tmp_overnight/m6_linux_go_test.log` | macOS/arm64 未验证；WSL 缺少 rustc 导致 Linux 全量测试阻塞（Rust 规则夹具无法生成锁） |
 
 ## 实际命令与退出码（2026-12-23，Windows 11，GOTOOLCHAIN=local）
 
@@ -93,7 +93,7 @@
 - Oxlint、PlatformIO/Xtensa 工具链、Clang/Clang-Tidy、实板未安装；ESP32 目标与自定义 Rust 工具链在私有联调中明确报能力缺口。
 - Rust 1.75–1.100 代表线和 edition 2018/2024 未实测；本机仅 1.96.0。
 - React 17/18/19 真实构建器、Node 18/20/22/26、pnpm workspace 锁定版本未实测。
-- Linux 全量自动化测试矩阵是否在最终轮次执行见 `.tmp_overnight/accept_linux.log`；Windows 全量证据已通过。
+- Windows 全量测试与 WSL Linux 候选二进制冒烟通过；WSL 因未安装 rustc 无法执行 Rust 规则夹具的完整 `go test ./...`（记录为环境阻塞，未伪装为通过）。
 - 两仓私有规则仍为 `planned`：真实实现需在各业务仓库内维护负向测试与可信执行器，公共仓库不得硬编码私有 ID。
 - 正式发布、签名、GitHub Releases/Gitea 发布流程未执行（本任务禁止推送/发布；候选包仅本地测试产物）。
 
