@@ -272,13 +272,24 @@ func discoverGoCache(workspaceRoot string, roots []string, rejections *[]string)
 				*rejections = append(*rejections, "工具链缓存可执行文件链接越界: "+name)
 				continue
 			}
+			// 未批准候选仅按目录元数据登记，不读取摘要、不探测、不执行。
+			if !trust.IsAnyApprovedToolPath(workspaceRoot, "go", binReal) {
+				out = append(out, compat.Candidate{
+					Tool: "go", Source: "go-toolchain-cache", Priority: 3, Path: binReal,
+					Version: dirVer, Verified: false, Approved: false, Platform: goos + "/" + goarch,
+				})
+				continue
+			}
 			digest, derr := fileDigestHex(binReal)
 			if derr != nil {
 				*rejections = append(*rejections, "读取缓存工具链摘要失败: "+name)
 				continue
 			}
 			if !trust.IsApprovedTool(workspaceRoot, "go", binReal, digest) {
-				*rejections = append(*rejections, fmt.Sprintf("缓存候选 %s 未授权（需 trust approve-tool go）", binReal))
+				out = append(out, compat.Candidate{
+					Tool: "go", Source: "go-toolchain-cache", Priority: 3, Path: binReal,
+					Version: dirVer, Verified: false, Approved: false, Platform: goos + "/" + goarch,
+				})
 				continue
 			}
 			raw, perr := probeToolVersion(binReal, "version")

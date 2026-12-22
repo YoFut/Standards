@@ -201,6 +201,25 @@ func IsApprovedTool(root, name, path, digest string) bool {
 	return false
 }
 
+// IsAnyApprovedToolPath 仅按真实路径判断工具是否有已批准条目（不要求摘要匹配）。
+func IsAnyApprovedToolPath(root, name, path string) bool {
+	f, err := Load(root)
+	if err != nil {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	real, _ = filepath.Abs(real)
+	for _, t := range f.Tools {
+		if t.Name == name && samePath(t.Path, real) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsApprovedCollector 校验采集器名称与摘要是否已批准。
 func IsApprovedCollector(root, name, digest string) bool {
 	f, err := Load(root)

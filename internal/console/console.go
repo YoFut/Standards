@@ -151,6 +151,8 @@ type Renderer struct {
 	liveWarns  int
 	widthOut   int
 	widthErr   int
+	capSeen    map[string]int
+	failSeen   map[string]int
 }
 
 // New 创建渲染器并解析颜色/进度模式。
@@ -174,6 +176,8 @@ func New(out, errOut io.Writer, opts Options) *Renderer {
 		widthOut: ResolveWidth(opts.Width, out),
 		widthErr: ResolveWidth(opts.Width, errOut),
 		stopCh:   make(chan struct{}),
+		capSeen:  map[string]int{},
+		failSeen: map[string]int{},
 	}
 	if r.progress == "tty" && !opts.Quiet {
 		r.ticker = time.NewTicker(100 * time.Millisecond)
@@ -335,6 +339,12 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 		if ev.State == "available" {
 			return
 		}
+		key := strings.Join([]string{ev.Project, ev.Target, ev.Tool, ev.Capability, ev.State, ev.Message}, "|")
+		if _, seen := r.capSeen[key]; seen {
+			r.capSeen[key]++
+			return
+		}
+		r.capSeen[key] = 1
 		line := fmt.Sprintf("⚠ %s: %s", ev.Tool, ev.Message)
 		if ev.Optional {
 			line = r.palErr.Yellow(line + "（可选增强）")
@@ -360,6 +370,12 @@ func (r *Renderer) writeCompletedLocked(line string) {
 }
 
 func (r *Renderer) writeFailureLocked(ev progress.Event) {
+	key := strings.Join([]string{ev.Project, ev.Target, ev.Path, ev.RuleID, ev.ReasonCode, ev.Message}, "|")
+	if _, seen := r.failSeen[key]; seen {
+		r.failSeen[key]++
+		return
+	}
+	r.failSeen[key] = 1
 	icon := r.palErr.Red("✖")
 	code := ev.ReasonCode
 	if code == "" {
@@ -450,6 +466,49 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 			b.WriteString(p.Dim(line) + "\n")
 		}
 	}
+	if len(rep.Resolution) > 0 && !r.opts.Quiet {
+		var lines []string
+		seenRes := map[string]bool{}
+		for _, re := range rep.Resolution {
+			if re.CandidateCount <= 0 && re.RejectedCount <= 0 {
+				continue
+			}
+			key := re.Target + "|" + re.Tool + "|" + re.Policy
+			if seenRes[key] {
+				continue
+			}
+			seenRes[key] = true
+			label := re.Tool
+			if re.Target != "" {
+				label = re.Target + " " + re.Tool
+			}
+			best := re.Selected
+			if best == "" {
+				best = "无"
+			}
+			line := fmt.Sprintf("%s: 候选 %d（符合 %d，拒绝 %d），已选 %s", label, re.CandidateCount, re.EligibleCount, re.RejectedCount, best)
+			if re.NextStep != "" {
+				line += "；下一步: " + re.NextStep
+			}
+			lines = append(lines, line)
+			if r.opts.Verbose {
+				for i, rj := range re.Rejections {
+					if i >= 20 {
+						break
+					}
+					lines = append(lines, "  拒绝: "+rj)
+				}
+			}
+		}
+		if len(lines) > 0 {
+			b.WriteString("\n" + p.Dim("工具候选") + "\n")
+			for _, line := range lines {
+				for _, w := range WrapText(line, width-2, "  ") {
+					b.WriteString("  " + p.Dim(w) + "\n")
+				}
+			}
+		}
+	}
 	if len(rep.Targets) > 0 && !r.opts.Quiet {
 		parts := make([]string, 0, len(rep.Targets))
 		for _, t := range rep.Targets {
@@ -503,6 +562,29 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		for _, code := range codes {
 			list := byCode[code]
 			b.WriteString("  " + p.Red(fmt.Sprintf("[%s] × %d", code, len(list))) + "\n")
+			if len(list) > 1 && code == "evidence_missing" {
+				norm := list[0].Message
+				if list[0].Rule != "" {
+					norm = strings.ReplaceAll(norm, list[0].Rule, "<规则>")
+				}
+				var rules []string
+				seenRule := map[string]bool{}
+				for _, f := range list {
+					if f.Rule != "" && !seenRule[f.Rule] {
+						seenRule[f.Rule] = true
+						rules = append(rules, f.Rule)
+					}
+				}
+				sort.Strings(rules)
+				head := fmt.Sprintf("%d 条规则缺失证据: %s", len(list), norm)
+				if len(rules) > 0 {
+					head += "（规则: " + strings.Join(rules, ", ") + "）"
+				}
+				for _, line := range WrapText(head, width-6, "  ") {
+					b.WriteString("    " + p.Red("✖") + " " + p.Red(line) + "\n")
+				}
+				continue
+			}
 			for _, f := range list {
 				loc := ""
 				if f.Target != "" {

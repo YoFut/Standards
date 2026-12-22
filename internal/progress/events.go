@@ -34,6 +34,7 @@ type Event struct {
 	Target      string
 	KindName    string // 目标类型（go-module/react/cargo 等）
 	Engine      string
+	Capability  string
 	RuleID      string
 	Severity    string
 	Path        string
