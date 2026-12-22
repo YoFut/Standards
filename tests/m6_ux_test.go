@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/YoFut/Standards/internal/console"
 )
 
 func newUXProject(t *testing.T) string {
@@ -99,5 +101,65 @@ func TestM6UXJSONPureAndTextStream(t *testing.T) {
 		if res.Exit != 2 {
 			t.Fatalf("非法参数 %v 应返回 2，实际 %d", bad, res.Exit)
 		}
+	}
+}
+
+func TestM6UXColorsAllCommandsAndWidth(t *testing.T) {
+	dir := newUXProject(t)
+	root := repoRoot(t)
+	// --help 在强制颜色时着色，默认非 TTY 无色且内容完整。
+	helpColor := runYofut(t, root, nil, "--help", "--color", "always")
+	if helpColor.Exit != 0 || !strings.Contains(helpColor.Stdout, "\x1b[") {
+		t.Fatalf("--help --color always 应成功且含颜色: exit=%d", helpColor.Exit)
+	}
+	for _, want := range []string{"--mode", "--width", "--group-by", "check", "discover", "compatibility"} {
+		if !strings.Contains(helpColor.Stdout, want) {
+			t.Fatalf("--help 缺少 %q", want)
+		}
+	}
+	helpPlain := runYofut(t, root, nil, "--help")
+	if helpPlain.Exit != 0 || strings.Contains(helpPlain.Stdout, "\x1b[") || !strings.Contains(helpPlain.Stdout, "--width") {
+		t.Fatalf("默认 --help 应为无色完整帮助: exit=%d", helpPlain.Exit)
+	}
+	// 各类文本命令在 --color always 下均含颜色标记。
+	cmds := [][]string{
+		{"version", "--format", "text", "--color", "always"},
+		{"rules", "--color", "always", "--root", root},
+		{"explain", "YF-GO-009", "--color", "always", "--root", root},
+		{"docs", "check", "--color", "always", "--root", root},
+		{"compatibility", "check", "--color", "always"},
+		{"discover", "--color", "always", "--root", dir},
+		{"doctor", "--color", "always", "--root", dir},
+		{"check", "--format", "text", "--progress", "none", "--color", "always", "--root", dir},
+	}
+	for _, args := range cmds {
+		res := runYofut(t, dir, nil, args...)
+		if !strings.Contains(res.Stdout, "\x1b[") {
+			t.Fatalf("命令 %v 文本输出应包含 ANSI 颜色: exit=%d stdout=%q", args, res.Exit, res.Stdout)
+		}
+	}
+	// 宽度感知：长路径规则折叠，标题/修复只出现一次且行宽受限。
+	long := newGoModule(t)
+	writeFile(t, long, "very/long/nested/directory/structure/module/service.go", "package p\nfunc F(){ panic(\"a\") }\nfunc G(){ panic(\"b\") }\n")
+	writeFile(t, long, ".yofut.toml", "schema = 1\nextends = [\"starter-go\"]\n\n[project]\nname = \"width\"\ninclude = [\"**/*.go\"]\nexclude = []\n")
+	res := runYofut(t, long, nil, "check", "--format", "text", "--progress", "none", "--width", "60", "--group-by", "rule", "--root", long)
+	if res.Exit != 1 {
+		t.Fatalf("长路径项目应返回 1: %d", res.Exit)
+	}
+	if strings.Count(res.Stdout, "请求或领域函数直接") != 1 || strings.Count(res.Stdout, "panic、os.Exit") != 1 {
+		t.Fatalf("同一规则长标题应折叠为一次（可跨行换行）:\n%s", res.Stdout)
+	}
+	if !strings.Contains(res.Stdout, "…") {
+		t.Fatalf("长路径应按宽度省略:\n%s", res.Stdout)
+	}
+	for _, line := range strings.Split(strings.TrimRight(res.Stdout, "\n"), "\n") {
+		if w := console.DisplayWidth(line); w > 60 {
+			t.Fatalf("宽度 60 输出超宽（%d）: %q", w, line)
+		}
+	}
+	// 非法宽度值返回 2。
+	bad := runYofut(t, dir, nil, "check", "--width", "abc", "--root", dir)
+	if bad.Exit != 2 {
+		t.Fatalf("非法 --width 应返回 2，实际 %d", bad.Exit)
 	}
 }
