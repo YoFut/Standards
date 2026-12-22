@@ -14,6 +14,10 @@ import (
 type Record struct {
 	Case   string
 	Fields map[string]any
+	// Path/Line/Column 为计划分析产生的源位置（可选，不参与 JSON 输入契约）。
+	Path   string
+	Line   int
+	Column int
 }
 
 // Input 表示 facts 输入。
@@ -23,15 +27,16 @@ type Input struct {
 
 // jsonTreeParser 基于 json.Decoder 严格解析 JSON 并收集重复键/类型/上限问题。
 type jsonTreeParser struct {
-	dec    *json.Decoder
-	issues []string
-	nodes  int
+	dec      *json.Decoder
+	issues   []string
+	nodes    int
+	maxDepth int
 }
 
 func newJSONTreeParser(data []byte) *jsonTreeParser {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	return &jsonTreeParser{dec: dec}
+	return &jsonTreeParser{dec: dec, maxDepth: MaxDepth}
 }
 
 func (p *jsonTreeParser) addIssue(format string, args ...any) {
@@ -41,8 +46,8 @@ func (p *jsonTreeParser) addIssue(format string, args ...any) {
 }
 
 func (p *jsonTreeParser) parse(depth int) (any, error) {
-	if depth > MaxDepth {
-		return nil, fmt.Errorf("JSON 深度超过上限 %d", MaxDepth)
+	if depth > p.maxDepth {
+		return nil, fmt.Errorf("JSON 深度超过上限 %d", p.maxDepth)
 	}
 	tok, err := p.dec.Token()
 	if err != nil {
@@ -152,6 +157,23 @@ func truncateErr(err error) string {
 		return s[:160]
 	}
 	return s
+}
+
+// ParseStrictTree 以指定大小与深度上限严格解析 JSON 树，拒绝重复键、浮点与尾随内容。
+func ParseStrictTree(data []byte, maxBytes, maxDepth int) (any, []string, error) {
+	if len(data) > maxBytes {
+		return nil, nil, fmt.Errorf("JSON 大小超过上限 %d 字节", maxBytes)
+	}
+	p := newJSONTreeParser(data)
+	p.maxDepth = maxDepth
+	root, err := p.parse(0)
+	if err != nil {
+		return nil, append(p.issues, "JSON 解析失败: "+truncateErr(err)), err
+	}
+	if _, terr := p.dec.Token(); terr != io.EOF {
+		p.addIssue("JSON 含尾随内容")
+	}
+	return root, p.issues, nil
 }
 
 // ParseInput 严格解析 facts 输入 {"records":[{"case":"sample","actual":1}]}。

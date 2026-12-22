@@ -11,6 +11,9 @@ type Hit struct {
 	Op          string
 	Actual      any
 	Expected    any
+	Path        string
+	Line        int
+	Column      int
 }
 
 // Result 表示一次 facts 求值结果。
@@ -38,6 +41,10 @@ func Evaluate(spec *Spec, in *Input, inputIssues []string) Result {
 		}
 		seenCase[rec.Case]++
 		assertions := spec.ByCase[rec.Case]
+		hitAt := func(field, op string, actual, expected any) {
+			res.Hits = append(res.Hits, Hit{RecordIndex: idx, Case: rec.Case, Field: field, Op: op, Actual: actual, Expected: expected,
+				Path: rec.Path, Line: rec.Line, Column: rec.Column})
+		}
 		for _, a := range assertions {
 			actual, exists := rec.Fields[a.Field]
 			if !exists {
@@ -59,7 +66,7 @@ func Evaluate(spec *Spec, in *Input, inputIssues []string) Result {
 					satisfied = !equal
 				}
 				if !satisfied {
-					res.Hits = append(res.Hits, Hit{RecordIndex: idx, Case: rec.Case, Field: a.Field, Op: a.Op, Actual: actual, Expected: a.Value})
+					hitAt(a.Field, a.Op, actual, a.Value)
 				}
 			case "le", "ge":
 				exp, ok := a.Value.(int64)
@@ -77,7 +84,7 @@ func Evaluate(spec *Spec, in *Input, inputIssues []string) Result {
 					satisfied = act >= exp
 				}
 				if !satisfied {
-					res.Hits = append(res.Hits, Hit{RecordIndex: idx, Case: rec.Case, Field: a.Field, Op: a.Op, Actual: act, Expected: exp})
+					hitAt(a.Field, a.Op, act, exp)
 				}
 			case "same", "different":
 				otherField, ok := a.Value.(string)
@@ -100,7 +107,7 @@ func Evaluate(spec *Spec, in *Input, inputIssues []string) Result {
 					satisfied = !equal
 				}
 				if !satisfied {
-					res.Hits = append(res.Hits, Hit{RecordIndex: idx, Case: rec.Case, Field: a.Field, Op: a.Op, Actual: actual, Expected: other})
+					hitAt(a.Field, a.Op, actual, other)
 				}
 			default:
 				res.Issues = append(res.Issues, fmt.Sprintf("未知操作 %q", a.Op))

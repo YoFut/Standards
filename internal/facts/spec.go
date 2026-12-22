@@ -186,6 +186,29 @@ func EvaluateParams(ruleID string, params map[string]any) (*Spec, error) {
 	return spec, nil
 }
 
+// RequiredFields 返回每个场景断言引用的字段集合（含 same/different 右字段）。
+func (s *Spec) RequiredFields() map[string][]string {
+	out := map[string][]string{}
+	for _, c := range s.Cases {
+		seen := map[string]bool{}
+		var fields []string
+		for _, a := range s.ByCase[c] {
+			if !seen[a.Field] {
+				seen[a.Field] = true
+				fields = append(fields, a.Field)
+			}
+			if a.Op == "same" || a.Op == "different" {
+				if other, ok := a.Value.(string); ok && !seen[other] {
+					seen[other] = true
+					fields = append(fields, other)
+				}
+			}
+		}
+		out[c] = fields
+	}
+	return out
+}
+
 // toStringList 将 TOML/JSON 解码出的列表规范化为字符串数组。
 func toStringList(raw any) ([]string, error) {
 	switch v := raw.(type) {

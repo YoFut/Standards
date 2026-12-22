@@ -2,11 +2,17 @@
 package catalog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/YoFut/Standards/internal/facts"
+	"github.com/YoFut/Standards/internal/plan"
 )
 
 var (
@@ -92,6 +98,45 @@ func LoadSources(sources []Source) (*Catalog, error) {
 			}
 			c.Rules[r.ID] = r
 			c.RuleOrder = append(c.RuleOrder, r.ID)
+		}
+
+		// M6.2：本地来源可附带 plans/<ID>.json；只认同来源、同 ID 的 facts-v1 规则。
+		if srcCopy.Kind == "local" {
+			planPaths, perr := fs.Glob(srcCopy.FS, "plans/*.json")
+			if perr != nil {
+				return nil, fmt.Errorf("扫描本地分析计划失败（%s）: %w", srcCopy.Label(), perr)
+			}
+			sort.Strings(planPaths)
+			for _, pp := range planPaths {
+				base := strings.TrimSuffix(path.Base(pp), ".json")
+				rule, ok := c.Rules[base]
+				if !ok {
+					return nil, fmt.Errorf("%s: 分析计划引用了未知规则 %q", srcCopy.DisplayPath(pp), base)
+				}
+				if rule.SourceKind != "local" || rule.SourceRoot != srcCopy.Root {
+					return nil, fmt.Errorf("%s: 分析计划 %q 与规则来源不一致（跨来源复用拒绝）", srcCopy.DisplayPath(pp), base)
+				}
+				if rule.Evaluator() != facts.EvaluatorName {
+					return nil, fmt.Errorf("%s: 分析计划仅适用于 facts-v1 规则 %q", srcCopy.DisplayPath(pp), base)
+				}
+				data, rerr := fs.ReadFile(srcCopy.FS, pp)
+				if rerr != nil {
+					return nil, fmt.Errorf("%s: 读取分析计划失败: %w", srcCopy.DisplayPath(pp), rerr)
+				}
+				spec, serr := facts.EvaluateParams(rule.ID, rule.Params)
+				if serr != nil {
+					return nil, fmt.Errorf("%s: 规则契约无效: %w", srcCopy.DisplayPath(pp), serr)
+				}
+				pl, perr := plan.Parse(data, rule.ID, spec, srcCopy.DisplayPath(pp))
+				if perr != nil {
+					return nil, perr
+				}
+				sum := sha256.Sum256(data)
+				pl.Digest = "sha256:" + hex.EncodeToString(sum[:])
+				rule.Plan = pl
+				rule.PlanPath = srcCopy.DisplayPath(pp)
+				rule.PlanDigest = pl.Digest
+			}
 		}
 
 		var presetPaths []string

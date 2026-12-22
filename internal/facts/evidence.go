@@ -36,20 +36,34 @@ type Bindings struct {
 
 // EvidenceResult 表示生产证据校验结果。
 type EvidenceResult struct {
-	Input          *Input
-	InputIssues    []string
-	Issues         []string
+	Input       *Input
+	InputIssues []string
+	Issues      []string
+	// Codes 与 Issues 对应的稳定原因码（evidence_missing/evidence_corrupt/collector_unapproved/evidence_expired/evidence_invalid）。
+	Codes          []string
 	Collector      string
 	ArtifactPath   string
 	ArtifactDigest string
 	Complete       bool
 }
 
+// issue 追加带稳定原因码的问题。
+func (r *EvidenceResult) issue(code, msg string) {
+	r.Issues = append(r.Issues, msg)
+	if code != "" {
+		r.Codes = append(r.Codes, code)
+	}
+}
+
 // LoadProductionEvidence 读取并校验工作区生产证据文件；绝不读取 fixtures 目录。
 func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) EvidenceResult {
 	res := EvidenceResult{Input: &Input{}}
 	fail := func(msg string) EvidenceResult {
-		res.Issues = append(res.Issues, msg)
+		res.issue("evidence_invalid", msg)
+		return res
+	}
+	failCode := func(code, msg string) EvidenceResult {
+		res.issue(code, msg)
 		return res
 	}
 	if spec == nil {
@@ -74,23 +88,27 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 	st, err := os.Lstat(evPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return fail("未找到生产证据文件 " + EvidenceDir + "/" + spec.RuleID + ".json")
+			return failCode("evidence_missing", "未找到生产证据文件 "+EvidenceDir+"/"+spec.RuleID+".json")
 		}
-		return fail("读取生产证据失败: " + err.Error())
+		return failCode("evidence_corrupt", "读取生产证据失败: "+err.Error())
 	}
 	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return fail("生产证据文件必须为普通文件且不能是链接")
+		return failCode("evidence_invalid", "生产证据文件必须为普通文件且不能是链接")
 	}
 	if st.Size() > maxEvidence {
-		return fail(fmt.Sprintf("生产证据文件超过上限 %d 字节", maxEvidence))
+		return failCode("evidence_invalid", fmt.Sprintf("生产证据文件超过上限 %d 字节", maxEvidence))
 	}
 	data, err := os.ReadFile(evPath)
 	if err != nil {
-		return fail("读取生产证据失败: " + err.Error())
+		return failCode("evidence_corrupt", "读取生产证据失败: "+err.Error())
 	}
 	rootTree, parseIssues, err := parseStrictJSON(data)
+	if len(parseIssues) > 0 {
+		res.Codes = append(res.Codes, "evidence_corrupt")
+	}
 	res.Issues = append(res.Issues, parseIssues...)
 	if err != nil {
+		res.Codes = append(res.Codes, "evidence_corrupt")
 		return res
 	}
 	obj, ok := rootTree.(map[string]any)
@@ -104,98 +122,98 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 	}
 	for k := range obj {
 		if !allowed[k] {
-			res.Issues = append(res.Issues, "证据含未知字段: "+k)
+			res.issue("evidence_invalid", "证据含未知字段: "+k)
 		}
 	}
 	str := func(key string) string {
 		v, ok := obj[key].(string)
 		if !ok || strings.TrimSpace(v) == "" {
-			res.Issues = append(res.Issues, "证据字段 "+key+" 缺失或不是非空字符串")
+			res.issue("evidence_invalid", "证据字段 "+key+" 缺失或不是非空字符串")
 			return ""
 		}
 		return v
 	}
 	schema, _ := obj["schema"].(int64)
 	if schema != 1 {
-		res.Issues = append(res.Issues, fmt.Sprintf("证据 schema 必须为 1，实际 %v", obj["schema"]))
+		res.issue("evidence_invalid", fmt.Sprintf("证据 schema 必须为 1，实际 %v", obj["schema"]))
 	}
 	ruleID := str("rule")
 	if ruleID != "" && ruleID != spec.RuleID && ruleID != b.RuleID {
-		res.Issues = append(res.Issues, "证据 rule 与当前规则不一致: "+ruleID)
+		res.issue("evidence_invalid", "证据 rule 与当前规则不一致: "+ruleID)
 	}
 	ruleDigest := str("ruleDigest")
 	if ruleDigest != "" && ruleDigest != b.RuleDigest {
-		res.Issues = append(res.Issues, "规则摘要不一致或已过期（需要重新采集证据）")
+		res.issue("evidence_expired", "规则摘要不一致或已过期（需要重新采集证据）")
 	}
 	collector := str("collector")
 	collectorDigest := str("collectorDigest")
 	res.Collector = collector
 	if collectorDigest != "" && !digestRe.MatchString(collectorDigest) {
-		res.Issues = append(res.Issues, "采集器摘要格式非法")
+		res.issue("evidence_invalid", "采集器摘要格式非法")
 	}
 	if collector != "" && collectorDigest != "" {
 		if b.CollectorApproved == nil || !b.CollectorApproved(collector, collectorDigest) {
-			res.Issues = append(res.Issues, fmt.Sprintf("采集器 %s 未批准或摘要不匹配", collector))
+			res.issue("collector_unapproved", fmt.Sprintf("采集器 %s 未批准或摘要不匹配", collector))
 		}
 	}
 	project := str("project")
 	target := str("target")
 	if project != "" && b.Project != "" && project != b.Project {
-		res.Issues = append(res.Issues, fmt.Sprintf("证据 project=%q 与当前目标 %q 不一致", project, b.Project))
+		res.issue("evidence_invalid", fmt.Sprintf("证据 project=%q 与当前目标 %q 不一致", project, b.Project))
 	}
 	if target != "" && b.Target != "" && target != b.Target {
-		res.Issues = append(res.Issues, fmt.Sprintf("证据 target=%q 与当前目标 %q 不一致", target, b.Target))
+		res.issue("evidence_invalid", fmt.Sprintf("证据 target=%q 与当前目标 %q 不一致", target, b.Target))
 	}
 	srcDigest := str("sourceDigest")
 	if srcDigest != "" {
 		if !digestRe.MatchString(srcDigest) {
-			res.Issues = append(res.Issues, "源码摘要格式非法")
+			res.issue("evidence_invalid", "源码摘要格式非法")
 		} else if b.SourceDigest != "" && srcDigest != b.SourceDigest {
-			res.Issues = append(res.Issues, "源码摘要与当前目标源码不一致（源码已变化）")
+			res.issue("evidence_expired", "源码摘要与当前目标源码不一致（源码已变化）")
 		}
 	}
 	tool := str("tool")
 	_ = tool
 	toolDigest := str("toolDigest")
 	if toolDigest != "" && !digestRe.MatchString(toolDigest) {
-		res.Issues = append(res.Issues, "工具摘要格式非法")
+		res.issue("evidence_invalid", "工具摘要格式非法")
 	}
 	// 场景覆盖。
 	rawScenarios, ok := obj["scenarios"].([]any)
 	if !ok {
-		res.Issues = append(res.Issues, "证据 scenarios 缺失或不是数组")
+		res.issue("evidence_invalid", "证据 scenarios 缺失或不是数组")
 	} else {
 		covered := map[string]bool{}
 		for _, item := range rawScenarios {
 			s, ok := item.(string)
 			if !ok || strings.TrimSpace(s) == "" {
-				res.Issues = append(res.Issues, "证据 scenarios 含非字符串或空值")
+				res.issue("evidence_invalid", "证据 scenarios 含非字符串或空值")
 				continue
 			}
 			covered[s] = true
 		}
 		for _, c := range spec.Cases {
 			if !covered[c] {
-				res.Issues = append(res.Issues, "证据未覆盖场景 "+c)
+				res.issue("evidence_missing", "证据未覆盖场景 "+c)
 			}
 		}
 	}
 	// 产物绑定。
 	art, ok := obj["artifact"].(map[string]any)
 	if !ok {
-		res.Issues = append(res.Issues, "证据 artifact 缺失或不是对象")
+		res.issue("evidence_invalid", "证据 artifact 缺失或不是对象")
 	} else {
 		for k := range art {
 			if k != "path" && k != "digest" {
-				res.Issues = append(res.Issues, "证据 artifact 含未知字段: "+k)
+				res.issue("evidence_invalid", "证据 artifact 含未知字段: "+k)
 			}
 		}
 		artPath, _ := art["path"].(string)
 		artDigest, _ := art["digest"].(string)
 		if artPath == "" || artDigest == "" {
-			res.Issues = append(res.Issues, "证据 artifact.path 与 artifact.digest 不能为空")
+			res.issue("evidence_invalid", "证据 artifact.path 与 artifact.digest 不能为空")
 		} else if err := validateArtifact(rootReal, artPath, artDigest); err != "" {
-			res.Issues = append(res.Issues, err)
+			res.issue("evidence_invalid", err)
 		} else {
 			res.ArtifactPath = artPath
 			res.ArtifactDigest = artDigest
@@ -204,15 +222,18 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 	// facts 记录。
 	factsTree, hasFacts := obj["facts"]
 	if !hasFacts {
-		res.Issues = append(res.Issues, "证据缺少 facts")
+		res.issue("evidence_invalid", "证据缺少 facts")
 	} else {
 		factsBytes, merr := json.Marshal(factsTree)
 		if merr != nil {
-			res.Issues = append(res.Issues, "facts 序列化失败")
+			res.issue("evidence_invalid", "facts 序列化失败")
 		} else {
 			in, inIssues := ParseInput(factsBytes)
 			res.Input = in
 			res.InputIssues = inIssues
+			if len(inIssues) > 0 {
+				res.Codes = append(res.Codes, "evidence_corrupt")
+			}
 			res.Issues = append(res.Issues, inIssues...)
 		}
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/YoFut/Standards/internal/facts"
+	"github.com/YoFut/Standards/internal/plan"
 )
 
 const (
@@ -142,7 +143,11 @@ type Rule struct {
 	SourceKind    string `toml:"-"`
 	SourceRoot    string `toml:"-"`
 	ContentDigest string `toml:"-"`
-	sourceFS      fs.FS
+	// Plan/PlanPath/PlanDigest 是 M6.2 同来源分析计划（仅本地 facts-v1 规则）。
+	Plan       *plan.Plan `toml:"-"`
+	PlanPath   string     `toml:"-"`
+	PlanDigest string     `toml:"-"`
+	sourceFS   fs.FS
 }
 
 // Preset 表示预设规则组合，对应 presets/*.toml。

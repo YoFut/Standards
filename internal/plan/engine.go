@@ -1,0 +1,427 @@
+// 本文件实现分析计划执行：按步骤分派、可信部分求值、缺失/未知编码与产物/证据组合。
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/YoFut/Standards/internal/facts"
+)
+
+// Issue 表示计划执行中发现的不完整或不可信原因。
+type Issue struct {
+	Code    string
+	Case    string
+	Op      string
+	Message string
+}
+
+// ExtraDiag 表示补充静态检查（cases 为空）直接报告的违规位置。
+type ExtraDiag struct {
+	Path    string
+	Line    int
+	Column  int
+	Symbol  string
+	Message string
+}
+
+// Outcome 表示单个计划的一次执行结果。
+type Outcome struct {
+	Records     []facts.Record
+	Issues      []Issue
+	ExtraDiags  []ExtraDiag
+	Complete    bool
+	Cases       map[string]bool // 已可信求值的场景
+	FailedCases map[string]bool
+	Stats       Stats
+}
+
+// Stats 记录本次快照内的分析计数，用于缓存与性能验收。
+type Stats struct {
+	SourceDigestCalls int
+	FileParses        int
+	EvidenceLoads     int
+	OpExecutions      int
+}
+
+// Context 提供计划执行所需的只读上下文。
+type Context struct {
+	Root          string // 目标根（绝对路径）
+	WorkspaceRoot string // 工作区根（信任与证据所在）
+	PolicyRoot    string // 本地策略根目录（绝对路径）
+	PackagesRoot  string // 包根（通常同 PolicyRoot，for inputs manifest）
+	Project       string
+	Target        string
+	RuleID        string
+	RuleDigest    string
+	Spec          *facts.Spec
+	Matched       []string // 目标匹配文件相对路径
+	SourceDigest  string
+	Cache         *AnalysisCache
+	Inputs        *ApprovedInputs
+	Stats         *Stats
+	EvidenceLoad  func() facts.EvidenceResult
+}
+
+// ApprovedInput 表示经批准清单绑定的只读输入。
+type ApprovedInput struct {
+	Name   string
+	Path   string
+	Abs    string
+	Digest string
+	Kind   string
+}
+
+// ApprovedInputs 表示一套已校验的批准输入。
+type ApprovedInputs struct {
+	ByName map[string]ApprovedInput
+	Err    string
+}
+
+// LoadApprovedInputs 读取 <policyRoot>/inputs/manifest.json 并校验路径与摘要。
+func LoadApprovedInputs(policyRoot, workspaceRoot string) *ApprovedInputs {
+	out := &ApprovedInputs{ByName: map[string]ApprovedInput{}}
+	if policyRoot == "" {
+		return out
+	}
+	manifestPath := filepath.Join(policyRoot, "inputs", "manifest.json")
+	absManifest, err := filepath.Abs(manifestPath)
+	if err != nil {
+		out.Err = "解析输入清单路径失败"
+		return out
+	}
+	st, serr := os.Lstat(absManifest)
+	if serr != nil {
+		if os.IsNotExist(serr) {
+			return out
+		}
+		out.Err = "读取输入清单失败: " + serr.Error()
+		return out
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		out.Err = "输入清单必须为普通文件"
+		return out
+	}
+	data, rerr := os.ReadFile(absManifest)
+	if rerr != nil {
+		out.Err = "读取输入清单失败: " + rerr.Error()
+		return out
+	}
+	tree, issues, perr := facts.ParseStrictTree(data, MaxPlanBytes, MaxPlanDepth)
+	if perr != nil || len(issues) > 0 {
+		out.Err = "输入清单 JSON 无效"
+		return out
+	}
+	obj, ok := tree.(map[string]any)
+	if !ok {
+		out.Err = "输入清单顶层必须为对象"
+		return out
+	}
+	allowed := set("schema", "inputs")
+	for k := range obj {
+		if !allowed[k] {
+			out.Err = "输入清单含未知字段: " + k
+			return out
+		}
+	}
+	if schema, _ := obj["schema"].(int64); schema != 1 {
+		out.Err = "输入清单 schema 必须为 1"
+		return out
+	}
+	rawInputs, ok := obj["inputs"].([]any)
+	if !ok {
+		out.Err = "输入清单缺少 inputs 数组"
+		return out
+	}
+	rootReal, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		rootReal = workspaceRoot
+	}
+	for i, raw := range rawInputs {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			out.Err = fmt.Sprintf("输入清单 inputs[%d] 必须为对象", i)
+			return out
+		}
+		allowedItem := set("name", "path", "digest", "kind")
+		for k := range item {
+			if !allowedItem[k] {
+				out.Err = fmt.Sprintf("输入清单 inputs[%d] 含未知字段 %s", i, k)
+				return out
+			}
+		}
+		name, _ := item["name"].(string)
+		relPath, _ := item["path"].(string)
+		digest, _ := item["digest"].(string)
+		kind, _ := item["kind"].(string)
+		if strings.TrimSpace(name) == "" || relPath == "" || digest == "" || kind == "" {
+			out.Err = fmt.Sprintf("输入清单 inputs[%d] 字段不完整", i)
+			return out
+		}
+		if _, dup := out.ByName[name]; dup {
+			out.Err = "输入清单含重复名称: " + name
+			return out
+		}
+		if err := ValidateGlob(relPath); err != nil {
+			out.Err = fmt.Sprintf("输入清单 %s 路径无效: %v", name, err)
+			return out
+		}
+		if strings.ContainsAny(relPath, "*?[]") {
+			out.Err = fmt.Sprintf("输入清单 %s 路径不能含通配符", name)
+			return out
+		}
+		abs, aerr := filepath.Abs(filepath.Join(workspaceRoot, filepath.FromSlash(relPath)))
+		if aerr != nil {
+			out.Err = "解析输入路径失败: " + name
+			return out
+		}
+		real, rerr := filepath.EvalSymlinks(abs)
+		if rerr != nil {
+			out.Err = fmt.Sprintf("输入 %s 不存在或不可读: %s", name, relPath)
+			return out
+		}
+		if !within(rootReal, real) {
+			out.Err = fmt.Sprintf("输入 %s 链接越出工作区", name)
+			return out
+		}
+		st, serr := os.Stat(real)
+		if serr != nil || !st.Mode().IsRegular() {
+			out.Err = fmt.Sprintf("输入 %s 不是普通文件", name)
+			return out
+		}
+		if st.Size() > 16*1024*1024 {
+			out.Err = fmt.Sprintf("输入 %s 超过大小上限", name)
+			return out
+		}
+		fdata, ferr := os.ReadFile(real)
+		if ferr != nil {
+			out.Err = "读取输入失败: " + name
+			return out
+		}
+		sum := sha256.Sum256(fdata)
+		got := "sha256:" + hex.EncodeToString(sum[:])
+		if got != digest {
+			out.Err = fmt.Sprintf("输入 %s 摘要不一致（批准清单与内容不匹配）", name)
+			return out
+		}
+		out.ByName[name] = ApprovedInput{Name: name, Path: relPath, Abs: real, Digest: digest, Kind: kind}
+	}
+	return out
+}
+
+func within(root, target string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// Execute 执行完整计划；所有步骤独立保存结果并汇总不完整原因。
+func Execute(p *Plan, ctx Context) Outcome {
+	out := Outcome{Cases: map[string]bool{}, FailedCases: map[string]bool{}}
+	push := func(code, caseName, op, msg string) {
+		out.Issues = append(out.Issues, Issue{Code: code, Case: caseName, Op: op, Message: msg})
+		if caseName != "" {
+			out.FailedCases[caseName] = true
+		}
+	}
+	// 计划 include 与原目标范围取交集，不扩大边界。
+	var files []string
+	for _, rel := range ctx.Matched {
+		if matchAny(p.Include, rel) {
+			files = append(files, rel)
+		}
+	}
+	sort.Strings(files)
+	for _, step := range p.Steps {
+		if ctx.Stats != nil {
+			ctx.Stats.OpExecutions++
+		}
+		if step.Op == "evidence.bound" {
+			execEvidenceStep(step, ctx, &out, push)
+			continue
+		}
+		res := runStaticOp(step, files, ctx)
+		for _, iss := range res.Issues {
+			push(iss.Code, iss.Case, step.Op, iss.Message)
+		}
+		for _, ed := range res.ExtraDiags {
+			out.ExtraDiags = append(out.ExtraDiags, ed)
+		}
+		for _, rec := range res.Records {
+			// 校验步骤完整性与字段集合。
+			req := ctx.Spec.RequiredFields()[rec.Case]
+			complete := true
+			for _, f := range req {
+				if _, ok := rec.Fields[f]; !ok {
+					complete = false
+					push("field_missing", rec.Case, step.Op, fmt.Sprintf("场景 %s 缺少字段 %s", rec.Case, f))
+					break
+				}
+			}
+			if !complete {
+				continue
+			}
+			out.Cases[rec.Case] = true
+			out.Records = append(out.Records, rec)
+		}
+	}
+	// 空 cases 补充检查若报告了额外违规，即使断言均通过也应形成命中。
+	out.Complete = len(out.Issues) == 0
+	for _, c := range ctx.Spec.Cases {
+		if _, ok := out.FailedCases[c]; ok {
+			out.Complete = false
+		}
+		if !out.Cases[c] {
+			out.Complete = false
+			found := false
+			for _, iss := range out.Issues {
+				if iss.Case == c {
+					found = true
+					break
+				}
+			}
+			if !found {
+				out.Issues = append(out.Issues, Issue{Code: "scenario_unresolved", Case: c, Message: "场景未产生可信事实: " + c})
+				out.FailedCases[c] = true
+			}
+		}
+	}
+	return out
+}
+
+// execEvidenceStep 仅将生产证据中分派给本步骤的场景并入事实，禁止覆盖静态结论。
+func execEvidenceStep(step Step, ctx Context, out *Outcome, push func(code, caseName, op, msg string)) {
+	if ctx.EvidenceLoad == nil {
+		for _, c := range step.Cases {
+			push("evidence_missing", c, step.Op, "缺少生产证据")
+		}
+		return
+	}
+	ev := ctx.EvidenceLoad()
+	if ctx.Stats != nil {
+		ctx.Stats.EvidenceLoads++
+	}
+	if ev.Input == nil {
+		ev.Input = &facts.Input{}
+	}
+	// 判定文件级不可信：此时绝不对空/不可信输入求值。
+	untrusted := false
+	untrustedCode := "evidence_invalid"
+	untrustedMsg := ""
+	for i, iss := range ev.Issues {
+		code := "evidence_invalid"
+		if i < len(ev.Codes) {
+			code = ev.Codes[i]
+		}
+		switch {
+		case strings.HasPrefix(iss, "未找到生产证据文件"):
+			untrusted = true
+			untrustedCode = "evidence_missing"
+			untrustedMsg = iss
+		case code == "collector_unapproved", code == "evidence_expired", code == "evidence_invalid":
+			untrusted = true
+			untrustedCode = code
+			untrustedMsg = iss
+		}
+		if untrusted {
+			break
+		}
+	}
+	if untrusted {
+		// 文件级缺口只报告一次，不为每个场景重复产生级联记录。
+		out.Issues = append(out.Issues, Issue{Code: untrustedCode, Op: step.Op, Message: untrustedMsg})
+		for _, c := range step.Cases {
+			out.FailedCases[c] = true
+		}
+		return
+	}
+	// 收集证据记录并按场景过滤；可信部分保留。
+	byCase := map[string][]facts.Record{}
+	for _, rec := range ev.Input.Records {
+		byCase[rec.Case] = append(byCase[rec.Case], rec)
+	}
+	for _, c := range step.Cases {
+		recs := byCase[c]
+		if len(recs) == 0 {
+			push("evidence_missing", c, step.Op, "证据未覆盖场景 "+c)
+			continue
+		}
+		for _, rec := range recs {
+			out.Records = append(out.Records, rec)
+		}
+		out.Cases[c] = true
+	}
+	// 传播证据解析/校验问题（如损坏记录、缺场景）。
+	for i, iss := range ev.Issues {
+		if strings.HasPrefix(iss, "未找到生产证据文件") {
+			continue
+		}
+		code := "evidence_invalid"
+		if i < len(ev.Codes) {
+			code = ev.Codes[i]
+		}
+		// 证据未覆盖其他步骤场景由本步骤处理；此处仅报告记录级问题。
+		if strings.HasPrefix(iss, "证据未覆盖场景 ") {
+			continue
+		}
+		out.Issues = append(out.Issues, Issue{Code: code, Op: step.Op, Message: iss})
+	}
+}
+
+// stepResult 是静态/产物步骤的中间结果。
+type stepResult struct {
+	Records    []facts.Record
+	Issues     []Issue
+	ExtraDiags []ExtraDiag
+}
+
+func (r *stepResult) fail(code, caseName, msg string) {
+	r.Issues = append(r.Issues, Issue{Code: code, Case: caseName, Message: msg})
+}
+
+func (r *stepResult) add(caseName string, fields map[string]any) {
+	r.Records = append(r.Records, facts.Record{Case: caseName, Fields: fields})
+}
+
+func applyStepFilter(step Step, rel string) bool {
+	// 路径分组 byCase 或步骤 include 限定语义范围。
+	if argsHasStringList(step.Args, "include") {
+		incs := stringListValue(step.Args["include"])
+		if !matchAny(incs, rel) {
+			return false
+		}
+	}
+	if byCase, ok := step.Args["byCase"].(map[string]any); ok {
+		// graph.reachable 的 byCase 用于场景文件筛选；symbol.forbid 的 byCase 用于场景映射。
+		if step.Op == "symbol.forbid" {
+			return true
+		}
+		matchedAny := false
+		for _, v := range byCase {
+			if s, ok := v.(string); ok && matchGlob(s, rel) {
+				matchedAny = true
+			}
+		}
+		if !matchedAny {
+			return false
+		}
+	}
+	return true
+}
+
+func argsHasStringList(args map[string]any, key string) bool {
+	_, ok := args[key]
+	return ok
+}
+
+func stringListValue(raw any) []string {
+	out, _ := toStringList(raw)
+	return out
+}
