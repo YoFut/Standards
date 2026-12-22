@@ -10,12 +10,16 @@
 package catalog
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"path"
 	"strings"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/YoFut/Standards/internal/facts"
 )
 
 const (
@@ -44,6 +48,7 @@ var engineRegistry = map[string]Engine{
 	"c.ast":           {Name: "c.ast", Implemented: true, Description: "C/C++ 词法结构分析与 GCC 诊断适配"},
 	"rust.diag":       {Name: "rust.diag", Implemented: true, Description: "Rust Clippy/Rustc 诊断与词法检查"},
 	"contract":        {Name: "contract", Implemented: true, Description: "通用冻结契约与黄金向量验证"},
+	"facts.v1":        {Name: "facts.v1", Implemented: true, Description: "受限声明式 facts-v1 证据解释器"},
 	"golangci-lint":   {Name: "golangci-lint", Description: "golangci-lint 适配器（计划中）"},
 	"go.analysis":     {Name: "go.analysis", Description: "go/analysis 语义分析器（计划中）"},
 	"go.vet":          {Name: "go.vet", Description: "go vet 适配器（计划中）"},
@@ -132,11 +137,12 @@ type Rule struct {
 	Uncovered       []string       `toml:"uncovered"`
 	Params          map[string]any `toml:"params"`
 
-	Category   string `toml:"-"`
-	SourcePath string `toml:"-"`
-	SourceKind string `toml:"-"`
-	SourceRoot string `toml:"-"`
-	sourceFS   fs.FS
+	Category      string `toml:"-"`
+	SourcePath    string `toml:"-"`
+	SourceKind    string `toml:"-"`
+	SourceRoot    string `toml:"-"`
+	ContentDigest string `toml:"-"`
+	sourceFS      fs.FS
 }
 
 // Preset 表示预设规则组合，对应 presets/*.toml。
@@ -203,11 +209,24 @@ func DecodeTOMLStrict(data []byte, path string, out any) error {
 		return fmt.Errorf("%s: TOML 解析失败: %v", path, err)
 	}
 	if und := md.Undecoded(); len(und) > 0 {
-		key := und[0].String()
-		if line := findKeyLine(string(data), key); line > 0 {
-			return fmt.Errorf("%s:%d: 未知字段 %q", path, line, key)
+		// 规则 params 为受限自由表，具体键由规则校验器严格检查（如 facts-v1）。
+		if _, isRule := out.(*Rule); isRule {
+			var leftover []toml.Key
+			for _, k := range und {
+				if len(k) > 0 && k[0] == "params" {
+					continue
+				}
+				leftover = append(leftover, k)
+			}
+			und = leftover
 		}
-		return fmt.Errorf("%s: 未知字段 %q", path, key)
+		if len(und) > 0 {
+			key := und[0].String()
+			if line := findKeyLine(string(data), key); line > 0 {
+				return fmt.Errorf("%s:%d: 未知字段 %q", path, line, key)
+			}
+			return fmt.Errorf("%s: 未知字段 %q", path, key)
+		}
 	}
 	return nil
 }
@@ -257,6 +276,8 @@ func loadRule(src Source, p string) (*Rule, error) {
 	r.SourcePath = display
 	r.SourceKind = src.Kind
 	r.SourceRoot = src.Root
+	sum := sha256.Sum256(data)
+	r.ContentDigest = "sha256:" + hex.EncodeToString(sum[:])
 	r.sourceFS = src.FS
 	base := strings.TrimSuffix(parts[2], ".toml")
 	if r.ID != base {
@@ -315,6 +336,20 @@ func validateRule(src Source, r *Rule) error {
 	}
 	if _, err := r.Symbols(); err != nil {
 		return fmt.Errorf("字段 params.symbols 无效: %w", err)
+	}
+	if ev := r.Evaluator(); ev != "" {
+		if src.Kind != "local" {
+			return fmt.Errorf("公共规则禁止使用 params.evaluator（不读取业务数据）")
+		}
+		if ev != facts.EvaluatorName {
+			return fmt.Errorf("字段 params.evaluator 值 %q 不受支持，仅支持 %q", ev, facts.EvaluatorName)
+		}
+		if _, err := facts.EvaluateParams(r.ID, r.Params); err != nil {
+			return fmt.Errorf("字段 params 无效: %w", err)
+		}
+		if err := validateFactsFixtures(src, r); err != nil {
+			return err
+		}
 	}
 	switch r.Status {
 	case "implemented":
@@ -688,6 +723,43 @@ func validateOverride(base, target string) error {
 		}
 	default:
 		return fmt.Errorf("未知基础级别 %q", base)
+	}
+	return nil
+}
+
+// Evaluator 返回规则显式声明的受限解释器名称；未声明时返回空串。
+func (r *Rule) Evaluator() string {
+	if r == nil || r.Params == nil {
+		return ""
+	}
+	if v, ok := r.Params["evaluator"].(string); ok {
+		return v
+	}
+	return ""
+}
+
+// SourceFS 返回规则所在来源的受限文件系统，用于离线夹具自测。
+func (r *Rule) SourceFS() fs.FS {
+	if r == nil {
+		return nil
+	}
+	return r.sourceFS
+}
+
+// validateFactsFixtures 校验 facts-v1 规则的 hit/pass 夹具均包含有效 facts.json。
+func validateFactsFixtures(src Source, r *Rule) error {
+	if !strings.HasSuffix(r.Positive, "/hit") || !strings.HasSuffix(r.Negative, "/pass") {
+		return fmt.Errorf("facts-v1 规则夹具必须位于 fixtures/<ID>/hit 与 fixtures/<ID>/pass")
+	}
+	for _, dir := range []string{r.Positive, r.Negative} {
+		rel := dir + "/facts.json"
+		data, err := fs.ReadFile(src.FS, rel)
+		if err != nil {
+			return fmt.Errorf("facts-v1 夹具缺少 %s", rel)
+		}
+		if _, issues := facts.ParseInput(data); len(issues) > 0 {
+			return fmt.Errorf("facts-v1 夹具 %s 无效: %s", rel, strings.Join(issues, "；"))
+		}
 	}
 	return nil
 }
