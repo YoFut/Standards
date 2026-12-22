@@ -1,8 +1,10 @@
 # DeepSeek v4.1 flash-1214 开发任务书
 
+当前增量按 [M6.1 连续开发指令](m6.1-agent.md)、[技术设计](m6.1.md)和 [X01–X14 验收](m6.1-acceptance.md)执行。保留 M6 回归要求。
+
 ## 选择执行范围
 
-本轮按 [M6 自主开发任务](m6-agent.md) 连续完成全部阶段，以 [M6 设计](m6.md)、[版本策略](compatibility.md)和[验收规范](m6-acceptance.md)为准，覆盖下文单轮停止条件。[M1.5 至 M5 历史指令](overnight.md)仅供回归参考。下方单阶段指令仅在用户明确限定开发范围时使用。
+上一轮按 [M6 自主开发任务](m6-agent.md) 连续完成全部阶段，以 [M6 设计](m6.md)、[版本策略](compatibility.md)和[验收规范](m6-acceptance.md)为准，覆盖下文单轮停止条件。[M1.5 至 M5 历史指令](overnight.md)仅供回归参考。下方单阶段指令仅在用户明确限定开发范围时使用。
 
 ## 单阶段指令
 
