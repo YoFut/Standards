@@ -126,3 +126,38 @@ exclude = ["vendor/**"]
 3. 只在已知的工具退出码与完整诊断一致时映射为规则违反。未知错误不可当作 warn。保留已有项目编译错误和原生拒绝项。不能因为只识别部分原生规则就吞掉其他编译失败。
 4. 不可信源码的编译、构建脚本、测试须在隔离的无生产秘密环境执行。静态检查不得隐式运行仓库脚本。完整检查调用事先审阅和锁定的测试入口，写入隔离缓存或临时副本。
 5. 路径归一、诊断去重、基线与例外匹配后输出。重复结果按同一语法位置及规则去重，不同位置不得合并。工具故障同时保留已收集的违规。
+
+## M6.1 本地工具、facts-v1 与嵌入式工具链
+
+### 信任审批与工具发现
+
+- `.yofut.trust.json`（schema=1）保存 `tools[{name,path,digest,version?}]` 与 `collectors[{name,digest}]`；摘要格式为 `sha256:<64 hex>`，文件严格 JSON（拒绝未知字段/尾随内容）。工具审批绑定 `EvalSymlinks` 后的真实路径与文件内容摘要，路径或摘要变更必须重新审批。
+- 命令：`yofut trust list [--format json]`、`yofut trust approve-tool <名称> <路径>`、`yofut trust approve-collector <名称> <sha256:摘要>`、`yofut trust revoke-tool <名称> [路径]`。`trust list` 文本模式带颜色，JSON 模式纯净。
+- Go 工具优先级：配置显式精确策略 > 已批准 `golang.org/toolchain@v*/bin/go[.exe]` 缓存 > 系统 PATH。缓存根来自 `GOMODCACHE`、`GOPATH/pkg/mod` 或受信 PATH go 的 `go env GOMODCACHE`；只枚举匹配当前 `GOOS/GOARCH`、完整稳定版本且名称规范的目录，未批准候选只报告不探测，目录版本与真实 `go version` 不一致或链接越界拒绝。auto 策略默认限定在项目 go 下限/toolchain 建议系列内选择最高稳定补丁，跨系列隐式升级拒绝；显式精确/系列策略优先，错误时不静默回落。全程 `GOPROXY=off GOTOOLCHAIN=local`，不下载。
+- TypeScript 本地发现：从目标根向工作区根查找 `node_modules/typescript`（支持 pnpm 链接真实路径），解析 package.json `bin.tsc` 真实入口，拒绝 `.cmd/.bat/shell` 包装器与脚本包装器；区分 TS 5/6 与 7 诊断格式；JS 入口通过 node 运行时执行，原生入口校验 PE/ELF/Mach-O 魔数。未批准只报告候选（`resolution.status=unapproved_candidate`），批准绑定真实入口路径与摘要；`package.json` 的 TypeScript 约束（精确/同系列/主版本）不可被 PATH 旧版本悄悄替代。
+- 环境隔离：所有探测与执行带超时、输出上限与离线最小环境；超时/取消时终止整个进程树（Windows `taskkill /T /F`，Unix 进程组），隔离临时副本与缓存执行后清理。
+
+### 执行证据与报告字段
+
+- `report.executions[]`：`tool`、`operation`、`requestedMode`、`actualMode`、`toolVersion`、`toolDigest`、`runtime`/`runtimeDigest`、`entry`、`source`、`toolchainTarget`、`files`、`startedAt`/`finishedAt`/`durationMs`、`exitCode`、`parseStatus`、`validDiagnostics`、`failureCode`、`reason`。`parseStatus` 区分 `ok`/`ok_zero`/`diagnostics`/`partial_failure`/`skipped`/`timeout`/`output_limit`/`corrupt_output`/`crashed_empty`/`failed`/`invalid_json`。
+- `report.coverage[].category` 取值 `planned`/`partial`/`not_executed`/`execution_failed`/`violation`/`passed`；`summary` 新增 `violations`、`planned`、`partial`、`notRun`、`executionFailed` 独立计数，文本详细与 JSON 使用同一组计数。
+- `report.degraded[]` 记录 auto 模式可选增强缺失时的降级；`report.observations[]` 记录 PlatformIO/Rust 环境与工具链树；`report.warnings[]` 为聚合工具链警告（同一目标/引擎/标题仅输出一次）。
+- 报告在 Finalize 前对完全重复的故障、覆盖、诊断、跳过项、降级与执行记录去重；默认文本按规则折叠并提示展开命令，JSON/`--verbose` 保留全部位置。
+
+### facts-v1 本地规则契约
+
+- 本地规则保留 schema=1 与 check/engine/severity/scope，扩展 `[params]`：`evaluator = "facts-v1"` 仅允许本地来源；公共规则使用 evaluator 会被拒绝。`params` 仅接受 `evaluator`、`cases`、`assertions`/`assertions_json`，其余键拒绝。
+- `params.cases` 非空唯一场景数组（上限 256）；`params.assertions` 非空表数组（每项仅 `case,field,op,value`），或等价的 `params.assertions_json = '''[...]'''` JSON 字符串（两者互斥，私有规则兼容形式）；`op` 为 `eq/ne/le/ge/same/different`；`eq/ne` 值为布尔/字符串/有符号 64 位整数；`le/ge` 值必须为有符号 64 位整数；`same/different` 值为同记录字段名。每个场景至少一条断言。浮点、隐式转换、未知操作一律拒绝。
+- 夹具：`positive/negative` 必须指向 `fixtures/<ID>/hit` 与 `pass`，目录内 `facts.json` 仅用于离线自测；`yofut facts verify [--rule ID]` 校验命中夹具产生命中且证据完整、通过夹具无命中且证据完整，并输出规则 ID/场景/字段。生产执行绝不读取夹具。
+- 输入 JSON：`{"records":[{"case":"sample","actual":1}]}`；严格限制大小 1 MiB、深度 16、记录 10000、字符串 4096、节点 200000；重复键、浮点、整数溢出、错型、缺字段、未知场景、缺必需场景、未知操作均记为证据不完整，保留其他已发现命中。
+- 生产证据文件：`.yofut/evidence/<规则ID>.json`，schema=1，字段：`rule`、`ruleDigest`（本地规则 TOML 的 sha256）、`collector`+`collectorDigest`（必须由 `trust approve-collector` 批准）、`project`/`target`、`sourceDigest`（目标匹配源码集合的稳定摘要）、`tool`+`toolDigest`、`scenarios`（必须覆盖全部 cases）、`artifact{path,digest}`（必须位于 `.yofut/evidence/artifacts/`，不得引用 fixtures，真实路径/摘要匹配）、`facts`。任何字段缺失/错型/过期/不匹配/越界/未批准采集器/缺少证据都使证据不完整：覆盖状态为 `partial`，必需规则产生 coverage 故障并阻断；命中仍保留。证据目录摘要写入锁文件 `evidenceDigest`，变更导致冻结检查漂移，必须显式 `lock --update`。
+- 解释器、证据验证与来源适配分离；`internal/facts` 不执行规则代码、不访问网络、不读取夹具。
+
+### 配置扩展：隔离 Rust/嵌入式工具链
+
+- schema 2 支持工作区级 `[toolchains.<name>]`（`name` 为 `rust`/`gcc`/`clang`），字段：`provider`、`channel`、`target`、`path`、`rustup_home`、`cargo_home`、`allow_custom`（严格解码；schema 1 拒绝该表）。`rustup_home`/`cargo_home` 必须为工作区内安全相对目录（拒绝 `..`、绝对路径、符号链接），`path` 为工作区相对或绝对显式工具链路径；工具链配置纳入 schema 2 配置摘要。
+- Rust 分类：官方稳定版本（`1.95.0` 同系列兼容）、官方通道 `stable` 解析实际版本、自定义别名（如示例 `custom-esp-1.90.0.0`）需 `allow_custom = true` 且显式批准，定制目标需 `rustc --print target-list` 或 `lib/rustlib/<target>` 能力验证；beta/nightly/未知通道拒绝。实际工具链从 `<rustup_home>/toolchains/<匹配目录>/bin` 解析真实 `rustc/cargo/cargo-clippy`，校验路径不越界、摘要与 `trust approve-tool rustc/cargo/clippy` 批准；未批准只警告不执行。执行时注入项目隔离 `RUSTUP_HOME`、`CARGO_HOME`（未配置时临时目录）、`RUSTC` 与工具链 `PATH`，传递 `--target`，不调用 rustup 下载。
+- PlatformIO：完整解析 `platformio.ini`（`[platformio] default_envs`、`[env]` 全局、`extends` 继承与环拒绝、多行 `build_flags`/`build_unflags`、`platform_packages`、`framework`）、`boards/<board>.json`（项目与 PlatformIO 核心/包目录）、`build.mcu`/`variant`/`extra_flags`。内置常见 MCU 映射：ESP32→`xtensa-esp32-elf`、ESP32-S2→`xtensa-esp32s2-elf`、ESP32-S3→`xtensa-esp32s3-elf`、ESP32-C3/C6/H2→`riscv32-esp-elf`（另适配 STM32/RP2040→`arm-none-eabi`、AVR）。
+- 交叉编译器优先级：用户显式 `[toolchains.gcc].path`（失败不回退）> 可信 `compile_commands.json`（编译器路径须真实路径+摘要批准）> 项目 `platform_packages` > `PLATFORMIO_PACKAGES_DIR` > `PLATFORMIO_CORE_DIR/packages` > `~/.platformio/packages` > 系统 PATH。候选必须验证 `--version`、`-dumpmachine` 目标三元组（以实际输出为权威，不凭文件名）、真实路径不越界与摘要批准；未批准只报告并聚合警告。
+- PlatformIO 编译参数：按环境注入框架头文件目录（Arduino `cores/<arch>`、`variants/<variant>`、`libraries/*[/src]`、SDK include；ESP-IDF `components/*/include` 及二级 include）、项目 `include`/`src`、安全 `build_flags`（`-D/-U/-I/-isystem/-std/-m/-W/-f` 白名单，拒绝 `@`、`-fplugin`、`-specs`、`-o`、`-MF` 等危险参数）、`build_unflags` 移除、board `extra_flags` 与框架宏（`ARDUINO`、`ESP_PLATFORM`、`CONFIG_IDF_TARGET_*`、`PLATFORMIO`）。缺失框架包时不执行裸语法编译，避免大量缺失头文件误报。
+- 未批准交叉编译器在 auto 模式保留基础分析并输出一次聚合警告：`已发现 <MCU> 交叉编译器，尚未批准` 与 `影响 N 个翻译单元，已使用基础分析`；native 模式报告工具根因并阻断。终端树按工程显示 PlatformIO/Rust 环境、MCU、架构、工具链、Channel/Target/Provider。

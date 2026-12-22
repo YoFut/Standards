@@ -1,6 +1,8 @@
 # YoFut Standards
 
-M6 混合语言分析已按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs/compatibility.md)、[验收规范](docs/m6-acceptance.md)与[开发任务](docs/m6-agent.md)实现并完成 W01–W20 合成验收；本地候选包为 `0.6.0-dev`（未签名、未发布）。
+M6.1 在 M6 基础上实现[本地工具与诊断可信度](docs/m6.1.md)与 [X01–X24 验收](docs/m6.1-acceptance.md)：Go 缓存工具链枚举与信任审批、项目本地 TypeScript 发现、通用 facts-v1 声明式规则、隔离执行证据、报告分层计数与去重、PlatformIO 环境/board/MCU/交叉编译器发现与目标编译参数、隔离 Rust 工具链（含自定义别名与目标能力校验）。本地候选包为 `0.6.1-dev`（未签名、未发布）；执行结果与阻塞见 [M6.1 进度](docs/m6.1-progress.md)。
+
+M6 混合语言分析按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs/compatibility.md)、[验收规范](docs/m6-acceptance.md)实现并完成 W01–W20 合成验收；历史候选包 `0.6.0-dev` 保留不覆盖。
 
 本仓库定义开发机和 CI 上执行的工程规范。提供独立的 Go、Rust、C/C++、React、Vue 和 Node.js 预设，共登记 62 条公共规则（60 条 implemented、2 条 partial 并列出未覆盖条件，均由真实执行器与合成正反夹具验证；basic 模式全部规则具备内置语法级证据，auto/native 按能力叠加原生增强）。
 
@@ -11,11 +13,13 @@ M6 混合语言分析已按[单 EXE 混合分析](docs/m6.md)、[版本范围](d
 | 服务与客户端开发者 | [Go、数据库、TypeScript、React、Vue 和 Node.js](docs/application.md) |
 | 私有项目维护者 | [本地规则迁移与加载契约](docs/local-policy.md) |
 | M6 使用与交接 | [M6 规范](docs/m6.md) → [兼容矩阵](docs/compatibility-report.md) → [规则能力清单](docs/m6-capabilities.md) → [M6 进度](docs/m6-progress.md) |
+| M6.1 使用与交接 | [M6.1 设计](docs/m6.1.md) → [接口约定](docs/interfaces.md) → [M6.1 验收](docs/m6.1-acceptance.md) → [M6.1 进度](docs/m6.1-progress.md) |
 | 版本策略维护者 | [版本范围](docs/compatibility.md) → [targets.toml](compatibility/targets.toml) → 运行 `yofut compatibility matrix` |
 | DeepSeek v4.1 flash-1214 | [接口约定](docs/interfaces.md) → [验收矩阵](docs/acceptance.md) → [开发进度](docs/progress.md) |
 
 ## 当前实现状态
 
+- **M6.1 已完成可完成部分**：`.yofut.trust.json` 显式信任审批（`trust list/approve-tool/approve-collector/revoke-tool`）；Go 工具链缓存枚举与版本决策（无下载、未批准不探测、拒绝预发布/伪装/越界链接）；项目本地 TypeScript 发现（TS 5/6/7、pnpm 链接、真实入口与运行时、拒绝脚本包装器）；嵌套工程图与排重；进程树终止与隔离执行证据；facts-v1 受限解释器、离线夹具验证与生产证据绑定（`facts verify`、锁 `evidenceDigest`）；报告分层计数与去重；PlatformIO 多环境/继承/board/MCU/交叉编译器优先级与 Arduino/ESP-IDF 头文件/宏/目标参数；交叉编译器未批准聚合警告；项目隔离 Rust 工具链（官方版本/通道、自定义别名显式批准、目标能力校验、RUSTUP_HOME/CARGO_HOME）；X01–X23 合成验收；X24 对私有仓的只读验收按候选包单独记录。真实多版本组合与外部授权目标以进度文档中的 BLOCKED/未验证项为准。
 - **M6 已完成可完成部分**：单 EXE 混合分析（`basic/auto/native` 三模式、`check PATH`、`discover`、`doctor --deep`、`--project`、`--strategy` 锁、`compatibility`）；schema 2 多工程目标归属与报告协议；版本范围/能力探测/受信任工具选择；Go parser/ast 内置分析、C/C++/Rust/JS/TS/Vue 内置词法分析、tsc/vue-tsc/Go/GCC/Cargo Clippy 原生增强；W01–W20 合成验收与两个批准业务仓库只读联调已完成。真实多版本组合（Go 1.27.x、TS 5.9/6.0/7.x、vue-tsc、PlatformIO/Xtensa、Clang）本机缺失，按未验证/阻塞记录，详见 [M6 进度](docs/m6-progress.md)。
 - **M0 已完成**：内嵌公共规则目录（`rules/`）、公共预设（`presets/`）、规则完整性校验、继承解析、`rules`、`explain`、`docs generate/check` 与自动生成的 [规则参考页](docs/rules.generated.md)。
 - **M1 已完成**：`init`、`doctor`、`lint`、`check`、`verify`、`lock --update` 与 JSON 报告；`starter-go` 仅显式选择且禁止发布，YF-GO-001/009 使用 `go/analysis` 与 `go/types` 真实包加载。
@@ -62,13 +66,23 @@ go build -o ./yofut.exe ./cmd/yofut
 ./yofut.exe compatibility check
 ./yofut.exe compatibility matrix
 
+# M6.1 信任审批、facts 夹具与嵌入式工具链
+./yofut.exe trust list --root <工作区>
+./yofut.exe trust approve-tool go <缓存 go 可执行路径> --root <工作区>
+./yofut.exe trust approve-tool typescript <真实 tsc 入口路径> --root <工作区>
+./yofut.exe trust approve-tool gcc <交叉编译器路径> --root <工作区>
+./yofut.exe trust approve-tool rustc <rustc 路径> --root <工作区>
+./yofut.exe trust approve-collector <采集器名> <sha256:摘要> --root <工作区>
+./yofut.exe facts verify --root <含本地 facts-v1 规则的目录>
+./yofut.exe facts verify --rule <规则ID> --format json --root <目录>
+
 # 基线与只读契约验证
 ./yofut.exe baseline create --root <项目目录>
 ./yofut.exe baseline prune --root <项目目录>
 ./yofut.exe contract verify --root <项目或合成目录> --manifest <相对清单路径>
 
 # 本地候选包（输出到独立目录，不覆盖旧对照包）
-go run ./cmd/yofut-package -root . -out .tmp_overnight/m6-dist -version 0.6.0-dev
+go run ./cmd/yofut-package -root . -out .tmp_overnight/m6.1-dist -version 0.6.1-dev
 
 # 本地总验收命令（Windows PowerShell；Linux 用 scripts/accept.sh）
 pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1
@@ -86,7 +100,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1
 - 规则编号是开发输入，已逐条迁入 `rules/<类别>/<ID>.toml`。任何尚未实现的强制检查都不会报告为通过。
 - 本仓库只分发主机工具、配置和测试数据。业务项目不链接检查器，不向浏览器分发检查器。编译选项改变、业务修复和运行时防护须单独评估体积与性能。
 - 项目专用规则归各业务仓库维护。本地加载器待实现。工具不依赖绝对目录、模型、Skill 或聊天记录。
-- 规范版本为草案 0.1，当前候选包版本 `0.6.0-dev`（未签名本地测试产物）；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
+- 规范版本为草案 0.1，当前候选包版本 `0.6.1-dev`（未签名本地测试产物）；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
 
 **交接方式**　将本仓库作为工作目录，把开发任务书开头的指令交给开发模型。每个阶段都要求提交可复现的测试证据。
 

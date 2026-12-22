@@ -24,14 +24,14 @@ step "version" ./yofut version
 step "rules" bash -c './yofut rules >/dev/null'
 step "explain" bash -c './yofut explain YF-GO-009 >/dev/null'
 step "compatibility check" bash -c './yofut compatibility check >/dev/null'
-step "package" go run ./cmd/yofut-package -root . -out .tmp_overnight/m6-dist -version 0.6.0-dev
-step "verify" go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6-dist
+step "package" go run ./cmd/yofut-package -root . -out .tmp_overnight/m6.1-dist -version 0.6.1-dev
+step "verify" go run ./cmd/yofut-package -verify-only -out .tmp_overnight/m6.1-dist
 
 echo "== Linux 归档冒烟（中文空格路径）=="
 SMOKE_ROOT="$(mktemp -d "/tmp/yofut 验收 冒烟.XXXXXX")"
 SMOKE_PROJ="$(mktemp -d "/tmp/yofut 验收 项目.XXXXXX")"
 trap 'rm -rf "$SMOKE_ROOT" "$SMOKE_PROJ"' EXIT
-tar -xzf .tmp_overnight/m6-dist/yofut_0.6.0-dev_linux_amd64.tar.gz -C "$SMOKE_ROOT"
+tar -xzf .tmp_overnight/m6.1-dist/yofut_0.6.1-dev_linux_amd64.tar.gz -C "$SMOKE_ROOT"
 test -x "$SMOKE_ROOT/yofut"
 "$SMOKE_ROOT/yofut" version >/dev/null
 "$SMOKE_ROOT/yofut" rules >/dev/null
