@@ -12,7 +12,7 @@ package standards
 
 import "embed"
 
-// Assets 内嵌 rules、presets 与 fixtures，运行时二进制不依赖源码工作目录。
+// Assets 内嵌 rules、presets、fixtures 与兼容目标矩阵，运行时二进制不依赖源码工作目录。
 //
-//go:embed rules/*/YF-*.toml presets/*.toml fixtures/YF-*
+//go:embed rules/*/YF-*.toml presets/*.toml fixtures/YF-* compatibility/targets.toml
 var Assets embed.FS
