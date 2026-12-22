@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"text/tabwriter"
 
@@ -78,17 +79,67 @@ func cmdRules(opt *cliOptions, stdout, stderr io.Writer) int {
 	var rows []row
 	cfgPath := filepath.Join(opt.root, config.ConfigFileName)
 	if _, statErr := os.Stat(cfgPath); statErr == nil {
-		pc, loadErr := loadProject(opt.root)
-		if loadErr != nil {
-			return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
+		cfg, _, cfgErr := config.Load(opt.root)
+		if cfgErr != nil {
+			return writeCommandError(opt.format, stdout, stderr, cfgErr.Error(), 2)
 		}
-		for _, sr := range pc.Sel.Rules {
-			r := sr.Rule
-			rows = append(rows, row{
-				ID: r.ID, Severity: sr.Severity, Status: r.Status, Engine: r.Engine,
-				Check: r.Check, Preset: strings.Join(sr.Sources, ","), Presets: sr.Sources,
-				Source: r.SourceLabel(), Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence,
-			})
+		if cfg.IsSchema2() {
+			locals, lerr := config.LocalSources(opt.root, cfg)
+			if lerr != nil {
+				return writeCommandError(opt.format, stdout, stderr, lerr.Error(), 2)
+			}
+			sources := []catalog.Source{{Kind: "builtin", Root: "builtin", FS: standards.Assets}}
+			sources = append(sources, locals...)
+			cat, cerr := catalog.LoadSources(sources)
+			if cerr != nil {
+				return writeCommandError(opt.format, stdout, stderr, cerr.Error(), 2)
+			}
+			byID := map[string]*row{}
+			for _, proj := range cfg.Projects {
+				sel, rerr := cat.Resolve(config.EffectiveExtends(cfg, proj), config.EffectiveRules(cfg, proj))
+				if rerr != nil {
+					return writeCommandError(opt.format, stdout, stderr, fmt.Sprintf("工程 %q 预设解析失败: %v", proj.Name, rerr), 2)
+				}
+				for _, sr := range sel.Rules {
+					r := sr.Rule
+					existing, ok := byID[r.ID]
+					if !ok {
+						existing = &row{ID: r.ID, Severity: sr.Severity, Status: r.Status, Engine: r.Engine, Check: r.Check,
+							Source: r.SourceLabel(), Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence}
+						byID[r.ID] = existing
+					}
+					for _, src := range sr.Sources {
+						name := proj.Name + ":" + src
+						if !containsString(existing.Presets, name) {
+							existing.Presets = append(existing.Presets, name)
+						}
+					}
+				}
+			}
+			ids := make([]string, 0, len(byID))
+			for id := range byID {
+				ids = append(ids, id)
+			}
+			sort.Strings(ids)
+			for _, id := range ids {
+				rw := byID[id]
+				sort.Strings(rw.Presets)
+				rw.Preset = strings.Join(rw.Presets, ",")
+				rows = append(rows, *rw)
+			}
+		} else {
+			pc, loadErr := loadProject(opt.root)
+			if loadErr != nil {
+				return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
+			}
+			for _, sr := range pc.Sel.Rules {
+				r := sr.Rule
+				rows = append(rows, row{
+					ID: r.ID, Severity: sr.Severity, Status: r.Status, Engine: r.Engine,
+					Check: r.Check, Preset: strings.Join(sr.Sources, ","), Presets: sr.Sources,
+					Source: r.SourceLabel(), Title: r.Title, Languages: r.Languages, Missing: r.MissingEvidence,
+				})
+			}
 		}
 	} else {
 		cat, err := catalog.Load(standards.Assets)
@@ -129,11 +180,29 @@ func cmdExplain(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	id := args[0]
 	var cat *catalog.Catalog
 	if _, statErr := os.Stat(filepath.Join(opt.root, config.ConfigFileName)); statErr == nil {
-		pc, loadErr := loadProject(opt.root)
-		if loadErr != nil {
-			return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
+		cfg, _, cfgErr := config.Load(opt.root)
+		if cfgErr != nil {
+			return writeCommandError(opt.format, stdout, stderr, cfgErr.Error(), 2)
 		}
-		cat = pc.Cat
+		locals, lerr := config.LocalSources(opt.root, cfg)
+		if lerr != nil {
+			return writeCommandError(opt.format, stdout, stderr, lerr.Error(), 2)
+		}
+		sources := []catalog.Source{{Kind: "builtin", Root: "builtin", FS: standards.Assets}}
+		sources = append(sources, locals...)
+		loaded, cerr := catalog.LoadSources(sources)
+		if cerr != nil {
+			return writeCommandError(opt.format, stdout, stderr, cerr.Error(), 2)
+		}
+		if !cfg.IsSchema2() {
+			pc, loadErr := loadProject(opt.root)
+			if loadErr != nil {
+				return writeCommandError(opt.format, stdout, stderr, loadErr.Error(), 2)
+			}
+			cat = pc.Cat
+		} else {
+			cat = loaded
+		}
 	} else {
 		publicCat, loadErr := catalog.Load(standards.Assets)
 		if loadErr != nil {

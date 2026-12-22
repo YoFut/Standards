@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
@@ -170,8 +172,29 @@ func outputCheckEntries(opt *cliOptions, checks []checkEntry, stdout, stderr io.
 	return code
 }
 
+// configSchemaAt 读取配置 schema 值用于选择 M6 或旧版命令路径；不修改文件。
+func configSchemaAt(root string) (int, bool) {
+	data, err := os.ReadFile(filepath.Join(root, config.ConfigFileName))
+	if err != nil {
+		return 0, false
+	}
+	var probe struct {
+		Schema int `toml:"schema"`
+	}
+	if _, derr := toml.Decode(string(data), &probe); derr != nil {
+		return 0, false
+	}
+	return probe.Schema, true
+}
+
 // cmdDoctor 检查工具可用性、版本、文件覆盖和目标环境，不自动下载。
 func cmdDoctor(opt *cliOptions, stdout, stderr io.Writer) int {
+	if opt.deep {
+		return runDoctorDeepM6(opt, stdout, stderr)
+	}
+	if schema, ok := configSchemaAt(opt.root); ok && schema == config.SchemaVersionM6 {
+		return runDoctorDeepM6(opt, stdout, stderr)
+	}
 	checks := []checkEntry{}
 	checks = append(checks, checkEntry{
 		Name:   "目标环境",
@@ -258,6 +281,9 @@ func cmdDoctor(opt *cliOptions, stdout, stderr io.Writer) int {
 
 // cmdVerify 校验配置、锁、预设、本地来源、例外、基线与适配器可用性，不执行规则。
 func cmdVerify(opt *cliOptions, stdout, stderr io.Writer) int {
+	if _, ok := configSchemaAt(opt.root); ok {
+		return runVerifyM6(opt, stdout, stderr)
+	}
 	checks := []checkEntry{}
 	pc, perr := loadProject(opt.root)
 	if perr != nil {
@@ -319,7 +345,11 @@ func cmdVerify(opt *cliOptions, stdout, stderr io.Writer) int {
 // cmdLock 处理 lock --update，显式打印差异并更新锁文件。
 func cmdLock(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 	if !opt.update || len(args) != 0 {
-		return writeCommandError(opt.format, stdout, stderr, "用法: yofut lock --update", 2)
+		return writeCommandError(opt.format, stdout, stderr, "用法: yofut lock --update [--strategy range|exact]", 2)
+	}
+	schema, hasCfg := configSchemaAt(opt.root)
+	if (hasCfg && schema == config.SchemaVersionM6) || opt.strategy != "" {
+		return runLockM6(opt, args, stdout, stderr)
 	}
 	pc, err := loadProject(opt.root)
 	if err != nil {

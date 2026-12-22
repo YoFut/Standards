@@ -25,6 +25,7 @@ var toolVersion = "0.1.0-dev"
 // cliOptions 保存命令行全局参数与位置参数。
 type cliOptions struct {
 	root          string
+	rootSet       bool
 	format        string
 	ci            bool
 	frozen        bool
@@ -33,6 +34,11 @@ type cliOptions struct {
 	update        bool
 	manifest      string
 	expectVersion int
+	analysisMode  string
+	project       string
+	strategy      string
+	timeoutSec    int
+	deep          bool
 	showHelp      bool
 	positions     []string
 }
@@ -53,14 +59,58 @@ func parseArgs(args []string) (*cliOptions, error) {
 			opt.release = true
 		case a == "--update":
 			opt.update = true
+		case a == "--deep":
+			opt.deep = true
 		case a == "--root":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("参数 --root 缺少值")
 			}
 			i++
 			opt.root = args[i]
+			opt.rootSet = true
 		case strings.HasPrefix(a, "--root="):
 			opt.root = strings.TrimPrefix(a, "--root=")
+			opt.rootSet = true
+		case a == "--mode":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --mode 缺少值")
+			}
+			i++
+			opt.analysisMode = args[i]
+		case strings.HasPrefix(a, "--mode="):
+			opt.analysisMode = strings.TrimPrefix(a, "--mode=")
+		case a == "--project":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --project 缺少值")
+			}
+			i++
+			opt.project = args[i]
+		case strings.HasPrefix(a, "--project="):
+			opt.project = strings.TrimPrefix(a, "--project=")
+		case a == "--strategy":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --strategy 缺少值")
+			}
+			i++
+			opt.strategy = args[i]
+		case strings.HasPrefix(a, "--strategy="):
+			opt.strategy = strings.TrimPrefix(a, "--strategy=")
+		case a == "--timeout":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --timeout 缺少值")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("参数 --timeout 必须是正整数秒")
+			}
+			opt.timeoutSec = n
+		case strings.HasPrefix(a, "--timeout="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--timeout="))
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("参数 --timeout 必须是正整数秒")
+			}
+			opt.timeoutSec = n
 		case a == "--format":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("参数 --format 缺少值")
@@ -159,9 +209,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "verify":
 		return cmdVerify(opt, stdout, stderr)
 	case "lint":
-		return cmdCheck(opt, "lint", stdout, stderr)
+		return cmdCheck(opt, "lint", rest, stdout, stderr)
 	case "check":
-		return cmdCheck(opt, "check", stdout, stderr)
+		return cmdCheck(opt, "check", rest, stdout, stderr)
+	case "discover":
+		return cmdDiscover(opt, rest, stdout, stderr)
+	case "compatibility":
+		return cmdCompatibility(opt, rest, stdout, stderr)
 	case "lock":
 		return cmdLock(opt, rest, stdout, stderr)
 	case "baseline":
@@ -181,8 +235,13 @@ func usageText() string {
   yofut [全局参数] <命令> [命令参数]
 
 全局参数:
-  --root <目录>       指定工作根，默认当前目录
+  --root <目录>       指定工作根，默认当前目录；不能与 check 位置参数同时使用
   --format text|json  输出格式，默认 text
+  --mode basic|auto|native  分析模式（默认 check=auto，lint=basic）
+  --project <名称>    仅检查指定工程目标（仅 check/lint）
+  --strategy range|exact    锁策略（仅 lock --update）
+  --timeout <秒>     单目标执行超时（0 表示使用内建分阶段超时）
+  --deep              doctor 深度探测（复用真实执行计划）
   --ci                非交互模式，不改变 warn 级别
   --frozen            严格校验锁文件摘要
   --release           强制完整发布证据（仅 check）
@@ -194,14 +253,16 @@ func usageText() string {
   rules               列出最终等级、预设来源、实现状态和检查器
   explain <规则ID>    输出规则原因、修复方式、命中与通过示例
   init --preset <名>  生成 .yofut.toml 与 .yofut.lock
-  doctor              检查工具可用性、版本、文件覆盖与目标环境
+  doctor              检查工具可用性、版本、文件覆盖与目标环境（--deep 深度探测）
   verify              校验配置、锁、预设、例外、基线与适配器可用性
-  lint                快速静态检查（不具发布资格）
-  check               执行所选预设全部要求
+  discover            仅读取声明性元数据，输出现有/候选工程与冲突
+  lint                快速静态检查（默认 basic，不具发布资格）
+  check [PATH]        执行所选预设全部要求（默认 auto；PATH 可为目录或单文件）
   docs generate|check 生成或只读核验规则参考页
-  lock --update       显式生成锁差异并更新锁文件
+  lock --update       显式生成锁差异并更新锁文件（可指定 --strategy）
   baseline create|prune  显式生成或收缩基线文件
   contract verify     只读校验通用契约与黄金向量
+  compatibility [matrix|check]  兼容目标矩阵生成与校验
 
 退出码: 0 成功（可含警告）；1 规则违反；2 调用、配置、锁、覆盖、工具或内部故障。
 `
