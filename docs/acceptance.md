@@ -1,6 +1,8 @@
 # 验收矩阵
 
-当前增量按 [M6.1 连续开发指令](m6.1-agent.md)、[技术设计](m6.1.md)和 [X01–X14 验收](m6.1-acceptance.md)执行。保留 M6 回归要求。
+当前执行 [M6.2 全阶段开发](m6.2-agent.md)，参照[技术设计](m6.2.md)、[分析计划契约](m6.2-plans.md)及 [Y01–Y24 验收规范](m6.2-acceptance.md)。
+
+上一轮按 [M6.1 连续开发指令](m6.1-agent.md)、[技术设计](m6.1.md)和 [X01–X14 验收](m6.1-acceptance.md)执行。保留 M6 回归要求。
 
 M6 在原有验收项上追加 [W01–W20](m6-acceptance.md)，按[版本系列](compatibility.md)选择代表样本，保留精确实测记录；当前执行结果、未验证版本与阻塞项见 [m6-progress.md](m6-progress.md)。
 
