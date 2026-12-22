@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/YoFut/Standards/internal/catalog"
+	"github.com/YoFut/Standards/internal/console"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -45,6 +46,11 @@ func outputReport(opt *cliOptions, rep *report.Report, stdout, stderr io.Writer)
 		_, _ = stdout.Write(data)
 		return rep.ExitCode
 	}
-	fmt.Fprint(stdout, rep.Text())
+	renderer := console.New(stdout, stderr, console.Options{
+		Color: opt.colorMode, Progress: "none", GroupBy: opt.groupBy,
+		MaxIssues: opt.maxIssues, Verbose: opt.verbose, Quiet: opt.quiet,
+	})
+	defer renderer.Close()
+	fmt.Fprint(stdout, renderer.RenderReport(rep))
 	return rep.ExitCode
 }

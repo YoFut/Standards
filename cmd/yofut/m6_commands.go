@@ -14,6 +14,8 @@ import (
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/compat"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/console"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 	"github.com/YoFut/Standards/internal/runner"
 	"github.com/YoFut/Standards/internal/workspace"
@@ -77,6 +79,22 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		rep.AddFailure("config", "", "", err.Error())
 		return finishEarly()
 	}
+	var live *console.Renderer
+	var observer progress.Observer
+	if opt.format == "text" {
+		live = console.New(stdout, stderr, console.Options{
+			Color: opt.colorMode, Progress: opt.progressMode, GroupBy: opt.groupBy,
+			MaxIssues: opt.maxIssues, Verbose: opt.verbose, Quiet: opt.quiet,
+		})
+		defer live.Close()
+		observer = live
+	}
+	emit := func(ev progress.Event) {
+		if observer != nil {
+			observer.OnEvent(ev)
+		}
+	}
+	emit(progress.Event{Kind: progress.KindPlan, Message: fmt.Sprintf("%s · %s · %d targets", modeType, mode, len(plan.Targets))})
 	// 锁校验与冻结语义。
 	var lock *config.Lock
 	lockPath := filepath.Join(plan.Root, config.LockFileName)
@@ -210,14 +228,32 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		if opt.timeoutSec > 0 {
 			runCtx, cancel = context.WithTimeout(runCtx, time.Duration(opt.timeoutSec)*time.Second)
 		}
+		for _, f := range tp.PlanFailures {
+			emit(progress.Event{Kind: progress.KindFailure, Project: tp.Target.Project, Target: tp.Target.Name, RuleID: f.Rule, Path: f.Path, ReasonCode: f.ReasonCode, Message: f.Message, Severity: "error"})
+		}
+		targetStart := time.Now()
+		emit(progress.Event{Kind: progress.KindTargetStart, Project: tp.Target.Project, Target: tp.Target.Name, KindName: tp.Target.Kind, Files: tp.Files, Rules: len(tp.Sel.Rules)})
 		res := runner.Run(runCtx, runner.Options{
 			Root: tp.Target.AbsRoot, Config: tp.RunnerCfg, Selection: tp.Sel,
 			Mode: modeType, AnalysisMode: mode, Project: tp.Target.Project, Target: tp.Target.Name,
 			Kind: tp.Target.Kind, SingleFile: singleForTarget, ToolSelections: tp.ToolSelections,
+			Observer: observer,
 		})
 		if cancel != nil {
 			cancel()
 		}
+		tf, te, tw := 0, 0, 0
+		for _, d := range res.Diagnostics {
+			switch d.Severity {
+			case "forbid":
+				tf++
+			case "error":
+				te++
+			case "warn":
+				tw++
+			}
+		}
+		emit(progress.Event{Kind: progress.KindTargetEnd, Project: tp.Target.Project, Target: tp.Target.Name, KindName: tp.Target.Kind, Files: tp.Files, Rules: len(tp.Sel.Rules), Forbids: tf, Errors: te, Warns: tw, Failures: len(res.Failures), Duration: time.Since(targetStart)})
 		rep.Diagnostics = append(rep.Diagnostics, res.Diagnostics...)
 		rep.Coverage = append(rep.Coverage, res.Coverage...)
 		rep.Failures = append(rep.Failures, res.Failures...)
@@ -435,13 +471,18 @@ func cmdDiscover(opt *cliOptions, rest []string, stdout, stderr io.Writer) int {
 		}
 		return writeJSON(stdout, stderr, obj)
 	}
-	fmt.Fprintf(stdout, "工作区: %s（显式=%t）\n", disc.WorkspaceName, disc.Explicit)
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
+	fmt.Fprintf(stdout, "%s %s（显式=%t）\n", pal.Bold("工作区:"), pal.Cyan(disc.WorkspaceName), disc.Explicit)
 	for _, t := range disc.Targets {
-		fmt.Fprintf(stdout, "- 目标 %s: project=%s root=%s kind=%s 归属=%s 依据=%s 预设=%s 语言=%s\n",
-			t.Name, t.Project, t.Root, t.Kind, t.Ownership, t.Criteria, strings.Join(t.Presets, ","), strings.Join(t.Languages, ","))
+		warn := ""
+		if t.Ambiguous {
+			warn = pal.Yellow(" (归属歧义)")
+		}
+		fmt.Fprintf(stdout, "%s %s: project=%s root=%s kind=%s 归属=%s 依据=%s 预设=%s 语言=%s%s\n",
+			pal.Cyan("- 目标"), pal.Bold(t.Name), t.Project, t.Root, t.Kind, t.Ownership, t.Criteria, strings.Join(t.Presets, ","), strings.Join(t.Languages, ","), warn)
 	}
 	for _, c := range disc.Conflicts {
-		fmt.Fprintf(stdout, "  ! 冲突 %s: 目标 %s，%s\n", c.Path, strings.Join(c.Targets, ","), c.Reason)
+		fmt.Fprintf(stdout, "  %s %s: 目标 %s，%s\n", pal.Yellow("! 冲突"), c.Path, strings.Join(c.Targets, ","), c.Reason)
 	}
 	return 0
 }

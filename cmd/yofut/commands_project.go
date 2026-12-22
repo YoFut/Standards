@@ -15,6 +15,7 @@ import (
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/console"
 	"github.com/YoFut/Standards/internal/runner"
 )
 
@@ -162,12 +163,13 @@ func outputCheckEntries(opt *cliOptions, checks []checkEntry, stdout, stderr io.
 		}
 		return code
 	}
+	pal := console.NewPalette(console.ResolveColor(opt.colorMode, stdout))
 	for _, c := range checks {
-		status := "OK"
+		status := pal.Green("[OK]")
 		if !c.OK {
-			status = "FAIL"
+			status = pal.Red("[FAIL]")
 		}
-		fmt.Fprintf(stdout, "[%s] %s: %s\n", status, c.Name, c.Detail)
+		fmt.Fprintf(stdout, "%s %s: %s\n", status, c.Name, c.Detail)
 	}
 	return code
 }

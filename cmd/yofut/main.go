@@ -38,6 +38,12 @@ type cliOptions struct {
 	project       string
 	strategy      string
 	timeoutSec    int
+	colorMode     string
+	progressMode  string
+	groupBy       string
+	maxIssues     int
+	verbose       bool
+	quiet         bool
 	deep          bool
 	showHelp      bool
 	positions     []string
@@ -61,6 +67,54 @@ func parseArgs(args []string) (*cliOptions, error) {
 			opt.update = true
 		case a == "--deep":
 			opt.deep = true
+		case a == "--verbose":
+			opt.verbose = true
+		case a == "--quiet":
+			opt.quiet = true
+		case a == "--no-color":
+			opt.colorMode = "never"
+		case a == "--no-progress":
+			opt.progressMode = "none"
+		case a == "--color":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --color 缺少值")
+			}
+			i++
+			opt.colorMode = args[i]
+		case strings.HasPrefix(a, "--color="):
+			opt.colorMode = strings.TrimPrefix(a, "--color=")
+		case a == "--progress":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --progress 缺少值")
+			}
+			i++
+			opt.progressMode = args[i]
+		case strings.HasPrefix(a, "--progress="):
+			opt.progressMode = strings.TrimPrefix(a, "--progress=")
+		case a == "--group-by":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --group-by 缺少值")
+			}
+			i++
+			opt.groupBy = args[i]
+		case strings.HasPrefix(a, "--group-by="):
+			opt.groupBy = strings.TrimPrefix(a, "--group-by=")
+		case a == "--max-issues":
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("参数 --max-issues 缺少值")
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("参数 --max-issues 必须是非负整数")
+			}
+			opt.maxIssues = n
+		case strings.HasPrefix(a, "--max-issues="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--max-issues="))
+			if err != nil || n < 0 {
+				return nil, fmt.Errorf("参数 --max-issues 必须是非负整数")
+			}
+			opt.maxIssues = n
 		case a == "--root":
 			if i+1 >= len(args) {
 				return nil, fmt.Errorf("参数 --root 缺少值")
@@ -160,6 +214,15 @@ func parseArgs(args []string) (*cliOptions, error) {
 	if opt.format != "text" && opt.format != "json" {
 		return nil, fmt.Errorf("参数 --format 仅支持 text 或 json，收到 %q", opt.format)
 	}
+	if opt.colorMode != "" && opt.colorMode != "auto" && opt.colorMode != "always" && opt.colorMode != "never" {
+		return nil, fmt.Errorf("参数 --color 仅支持 auto、always 或 never，收到 %q", opt.colorMode)
+	}
+	if opt.progressMode != "" && opt.progressMode != "auto" && opt.progressMode != "tty" && opt.progressMode != "plain" && opt.progressMode != "none" {
+		return nil, fmt.Errorf("参数 --progress 仅支持 auto、tty、plain 或 none，收到 %q", opt.progressMode)
+	}
+	if opt.groupBy != "" && opt.groupBy != "rule" && opt.groupBy != "file" && opt.groupBy != "kind" {
+		return nil, fmt.Errorf("参数 --group-by 仅支持 rule、file 或 kind，收到 %q", opt.groupBy)
+	}
 	abs, err := filepath.Abs(opt.root)
 	if err != nil {
 		return nil, fmt.Errorf("解析工作根失败: %w", err)
@@ -241,6 +304,13 @@ func usageText() string {
   --project <名称>    仅检查指定工程目标（仅 check/lint）
   --strategy range|exact    锁策略（仅 lock --update）
   --timeout <秒>     单目标执行超时（0 表示使用内建分阶段超时）
+  --color auto|always|never  文本颜色（默认 auto，遵循 NO_COLOR/FORCE_COLOR/CI）
+  --progress auto|tty|plain|none  串行进度输出（默认 auto；JSON 模式始终关闭）
+  --group-by rule|file|kind   诊断分组方式（默认 rule）
+  --max-issues <N>   最多显示的诊断条数（0 表示不截断）
+  --verbose          实时逐条输出诊断并取消截断
+  --quiet            仅输出错误/故障与最终摘要
+  --no-color / --no-progress  等价于 --color never / --progress none
   --deep              doctor 深度探测（复用真实执行计划）
   --ci                非交互模式，不改变 warn 级别
   --frozen            严格校验锁文件摘要
