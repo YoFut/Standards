@@ -31,6 +31,10 @@ type m6TargetPlan struct {
 	Capabilities   []report.Capability
 	PlanFailures   []report.Failure
 	Files          int
+	PIO            *runner.PIOInfo
+	Rust           *runner.RustToolchainSpec
+	Observations   []report.ToolchainObservation
+	Warnings       []report.ToolWarning
 }
 
 // m6Plan 表示一次工作区检查共享的完整计划。
@@ -154,13 +158,25 @@ func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, er
 			}
 		}
 		tp := &m6TargetPlan{Target: t, RunnerCfg: rcfg, Sel: sel}
+		if _, pioErr := os.Stat(filepath.Join(t.AbsRoot, "platformio.ini")); pioErr == nil || t.Kind == "platformio" {
+			if pio, perr := runner.ParsePlatformIO(t.AbsRoot); perr == nil {
+				tp.PIO = pio
+			} else if t.Kind == "platformio" {
+				tp.PlanFailures = append(tp.PlanFailures, report.Failure{Kind: "config", Message: "PlatformIO 配置解析失败: " + perr.Error(), ReasonCode: "config_error"})
+			}
+		}
 		if opt.analysisMode == "basic" {
 			tp.ToolSelections = nil
 			tp.Resolution, tp.Capabilities = basicToolNotices(t, sel)
 		} else {
-			tp.ToolSelections, tp.Resolution, tp.Capabilities, tp.PlanFailures = planTargetTools(t, sel, opt.analysisMode)
+			tp.ToolSelections, tp.Resolution, tp.Capabilities, tp.PlanFailures = planTargetTools(rootAbs, t, sel, opt.analysisMode, cfg, tp.PIO)
+			if tp.PlanFailures == nil {
+				tp.PlanFailures = nil
+			}
 		}
 		tp.Files = targetFileCount(rootAbs, t, rcfg, singleFile)
+		buildTargetEnvironmentViews(tp, rootAbs, rcfg, singleFile)
+		buildRustEnvironmentView(tp, cfg)
 		plan.Targets = append(plan.Targets, tp)
 	}
 	if len(plan.Targets) == 0 {
@@ -178,7 +194,7 @@ func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, er
 				if err == nil && len(refined.Rules) > 0 {
 					tp.Sel = refined
 					if opt.analysisMode != "basic" {
-						tp.ToolSelections, tp.Resolution, tp.Capabilities, tp.PlanFailures = planTargetTools(tp.Target, refined, opt.analysisMode)
+						tp.ToolSelections, tp.Resolution, tp.Capabilities, tp.PlanFailures = planTargetTools(rootAbs, tp.Target, refined, opt.analysisMode, cfg, tp.PIO)
 					}
 				}
 			}
@@ -579,8 +595,8 @@ func canonicalOrRaw(raw string) string {
 	return raw
 }
 
-// planTargetTools 按能力与项目约束探测并选择工具；不下载、不执行项目内工具。
-func planTargetTools(t workspace.Target, sel *catalog.Selection, mode string) (map[string]runner.ToolSelection, []report.ResolutionEntry, []report.Capability, []report.Failure) {
+// planTargetTools 按能力与项目约束探测并选择工具；不下载、执行未批准项目内工具。
+func planTargetTools(root string, t workspace.Target, sel *catalog.Selection, mode string, cfg *config.Config, pio *runner.PIOInfo) (map[string]runner.ToolSelection, []report.ResolutionEntry, []report.Capability, []report.Failure) {
 	reqs, err := collectToolRequirements(t, sel)
 	if err != nil {
 		return nil, nil, nil, []report.Failure{{Kind: "config", Message: err.Error(), ReasonCode: "config_error"}}
@@ -604,72 +620,31 @@ func planTargetTools(t workspace.Target, sel *catalog.Selection, mode string) (m
 		if req.Min != nil {
 			entry.Requirement = ">=" + req.Min.String()
 		}
-		ts, found := runner.ProbeSystemTool(req.Name)
-		if !found {
-			reason := "未找到 " + req.Name + " 工具"
-			ts = runner.ToolSelection{Name: req.Name, Available: false, Reason: reason, Policy: pol.Canonical(), Required: req.Required, Source: "PATH"}
-		} else if !ts.Available {
-			reason := "工具输出损坏: " + ts.Reason
-			ts.Reason = reason
-			ts.Policy = pol.Canonical()
-			ts.Required = req.Required
-			entry.Status = "tool_error"
-		} else {
-			ver, verr := compat.ExtractVersion(ts.Version)
-			if verr != nil {
-				reason := "工具版本输出损坏: " + verr.Error()
-				ts = runner.ToolSelection{Name: req.Name, Path: ts.Path, Digest: ts.Digest, Version: ts.Version, Available: false, Reason: reason, Policy: pol.Canonical(), Required: req.Required, Source: "PATH"}
-				entry.Status = "tool_error"
+		var ts runner.ToolSelection
+		switch req.Name {
+		case "go":
+			ts, entry = resolveGoTool(root, t, req, pol, entry)
+		case "typescript":
+			ts, entry = resolveTypeScriptTool(root, t, req, pol, entry)
+		case "gcc":
+			if pio != nil && pio.Primary != nil {
+				ts, entry = resolvePIOGCC(root, t, req, pol, entry, cfg, pio)
 			} else {
-				// TypeScript 项目约束不能被全局版本悄悄替换。
-				if req.Name == "typescript" {
-					if maj, min, exact, ok := tsProjectConstraint(t.AbsRoot); ok {
-						compatible := true
-						if exact != nil {
-							compatible = ver.Compare(*exact) == 0
-						} else if min > 0 {
-							compatible = ver.Major == maj && ver.Minor == min
-						} else {
-							compatible = ver.Major == maj
-						}
-						if !compatible {
-							reason := fmt.Sprintf("项目固定 TypeScript %d.%d.x，不能用全局 %s 替换", maj, min, ver.String())
-							ts = runner.ToolSelection{Name: req.Name, Path: ts.Path, Digest: ts.Digest, Version: ts.Version, Available: false, Reason: reason, Policy: pol.Canonical(), Required: req.Required, Source: "PATH"}
-							entry.Status = "version_conflict"
-							entry.Reason = reason
-						}
-					}
-				}
-				if ts.Available {
-					cands := []compat.Candidate{{
-						Tool: req.Name, Source: "system PATH", Priority: 4, Path: ts.Path, Digest: ts.Digest,
-						Raw: ts.Version, Version: ver, Approved: true,
-					}}
-					res := compat.Select(req.Name, pol, req.Min, cands)
-					entry.Rejections = res.Rejections
-					if res.Selected == nil {
-						entry.Status = "version_conflict"
-						entry.Reason = res.Reason
-						ts.Available = false
-						ts.Reason = res.Reason
-						ts.Approved = true
-						ts.Policy = pol.Canonical()
-						ts.Required = req.Required
-					} else {
-						entry.Status = "selected"
-						entry.Selected = ver.String()
-						entry.Version = ts.Version
-						entry.Digest = ts.Digest
-						entry.Source = "system PATH"
-						ts.Selected = ver.String()
-						ts.Approved = true
-						ts.Policy = pol.Canonical()
-						ts.Required = req.Required
-						ts.Capabilities = req.Capabilities
-						ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
-					}
+				ts = resolveGenericTool(req, pol)
+				entry = applyGenericSelection(entry, req, pol, ts)
+			}
+		case "rustc", "cargo", "clippy":
+			if cfg != nil && cfg.Toolchains != nil {
+				if _, ok := cfg.Toolchains["rust"]; ok {
+					ts, entry = resolveRustTool(root, t, req, pol, entry, cfg)
+					break
 				}
 			}
+			ts = resolveGenericTool(req, pol)
+			entry = applyGenericSelection(entry, req, pol, ts)
+		default:
+			ts = resolveGenericTool(req, pol)
+			entry = applyGenericSelection(entry, req, pol, ts)
 		}
 		if !ts.Available {
 			entry.Reason = ts.Reason
@@ -685,7 +660,7 @@ func planTargetTools(t workspace.Target, sel *catalog.Selection, mode string) (m
 		caps = append(caps, report.Capability{
 			Tool: req.Name, Name: strings.Join(req.Capabilities, "/"), Installed: ts.Path != "" && ts.Available,
 			Available: ts.Available, Optional: !req.Required || mode != "native",
-			Version: ts.Version, Digest: ts.Digest, Source: "PATH", Reason: ts.Reason,
+			Version: ts.Version, Digest: ts.Digest, Source: ts.Source, Reason: ts.Reason,
 		})
 		if mode == "auto" && req.Required && !ts.Available {
 			reasonCode := "tool_not_installed"
@@ -699,6 +674,560 @@ func planTargetTools(t workspace.Target, sel *catalog.Selection, mode string) (m
 		}
 	}
 	return selections, resolution, caps, failures
+}
+
+// resolveGenericTool 通过系统 PATH 探测并选择通用外部工具。
+func resolveGenericTool(req toolReq, pol compat.Policy) runner.ToolSelection {
+	ts, found := runner.ProbeSystemTool(req.Name)
+	if !found {
+		return runner.ToolSelection{Name: req.Name, Available: false, Reason: "未找到 " + req.Name + " 工具", Policy: pol.Canonical(), Required: req.Required, Source: "PATH"}
+	}
+	if !ts.Available {
+		ts.Reason = "工具输出损坏: " + ts.Reason
+		ts.Policy = pol.Canonical()
+		ts.Required = req.Required
+		return ts
+	}
+	ver, verr := compat.ExtractVersion(ts.Version)
+	if verr != nil {
+		return runner.ToolSelection{Name: req.Name, Path: ts.Path, Digest: ts.Digest, Version: ts.Version, Available: false, Reason: "工具版本输出损坏: " + verr.Error(), Policy: pol.Canonical(), Required: req.Required, Source: "PATH"}
+	}
+	cands := []compat.Candidate{{
+		Tool: req.Name, Source: "system PATH", Priority: 4, Path: ts.Path, Digest: ts.Digest,
+		Raw: ts.Version, Version: ver, Verified: true, Approved: true,
+	}}
+	res := compat.Select(req.Name, pol, req.Min, cands)
+	if res.Selected == nil {
+		ts.Available = false
+		ts.Reason = res.Reason
+		ts.Approved = true
+		ts.Policy = pol.Canonical()
+		ts.Required = req.Required
+		ts.Rejections = res.Rejections
+		return ts
+	}
+	ts.Selected = ver.String()
+	ts.Approved = true
+	ts.Policy = pol.Canonical()
+	ts.Required = req.Required
+	ts.Capabilities = req.Capabilities
+	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	ts.Source = "PATH"
+	ts.Rejections = res.Rejections
+	return ts
+}
+
+// applyGenericSelection 将通用工具求解结果写入解析条目。
+func applyGenericSelection(entry report.ResolutionEntry, req toolReq, pol compat.Policy, ts runner.ToolSelection) report.ResolutionEntry {
+	entry.Rejections = ts.Rejections
+	if !ts.Available {
+		if ts.Reason != "" && strings.Contains(ts.Reason, "损坏") {
+			entry.Status = "tool_error"
+		}
+		return entry
+	}
+	if ts.Selected == "" {
+		entry.Status = "version_conflict"
+	} else {
+		entry.Status = "selected"
+		entry.Selected = ts.Selected
+		entry.Version = ts.Version
+		entry.Digest = ts.Digest
+		entry.Source = ts.Source
+	}
+	return entry
+}
+
+// resolveGoTool 枚举 Go 缓存与 PATH 候选，应用项目下限、toolchain 建议与同系列策略。
+func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Policy, entry report.ResolutionEntry) (runner.ToolSelection, report.ResolutionEntry) {
+	disc := runner.DiscoverGoTool(root, t.AbsRoot)
+	min := req.Min
+	if min == nil && disc.Min != nil {
+		min = disc.Min
+	}
+	cands := append([]compat.Candidate{}, disc.Candidates...)
+	rej := append([]string{}, disc.Rejections...)
+	var candNote []string
+	for _, c := range disc.Candidates {
+		candNote = append(candNote, fmt.Sprintf("%s %s %s", c.Source, c.Path, c.Version.String()))
+	}
+	// 自动策略：限定在项目 go 下限系列或 toolchain 建议系列内，拒绝跨系列隐式升级。
+	if pol.Kind == compat.PolicyAuto {
+		allowed := [2]int{-1, -1}
+		hasSeries := false
+		if min != nil {
+			allowed = [2]int{min.Major, min.Minor}
+			hasSeries = true
+		}
+		if disc.Suggestion != nil {
+			allowed = [2]int{disc.Suggestion.Major, disc.Suggestion.Minor}
+			hasSeries = true
+		}
+		if hasSeries {
+			kept := make([]compat.Candidate, 0, len(cands))
+			for _, c := range cands {
+				if c.Version.Major == allowed[0] && c.Version.Minor == allowed[1] {
+					kept = append(kept, c)
+					continue
+				}
+				// 低于项目最低版本的候选交由 compat.Select 统一给出标准淘汰原因。
+				if min != nil && c.Version.Compare(*min) < 0 {
+					kept = append(kept, c)
+					continue
+				}
+				rej = append(rej, fmt.Sprintf("%s %s 版本 %s 跨系列（项目系列 %d.%d.x 未启用跨系列升级）", c.Source, c.Path, c.Version.String(), allowed[0], allowed[1]))
+			}
+			cands = kept
+		}
+		if disc.Suggestion != nil {
+			for i := range cands {
+				if cands[i].Version.Compare(*disc.Suggestion) == 0 {
+					cands[i].Priority = 0
+					cands[i].Source = "project toolchain 建议"
+				}
+			}
+		}
+	}
+	res := compat.Select("go", pol, min, cands)
+	entry.Rejections = append([]string{}, rej...)
+	entry.Rejections = append(entry.Rejections, res.Rejections...)
+	entry.Candidates = candNote
+	ts := runner.ToolSelection{Name: "go", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
+	if res.Selected == nil {
+		reason := "go 工具不可用: " + res.Reason
+		if len(rej) > 0 && !strings.Contains(reason, "未授权") {
+			reason = reason + "；" + strings.Join(rej, "；")
+		}
+		ts.Available = false
+		ts.Reason = reason
+		ts.Source = "候选枚举"
+		ts.Rejections = entry.Rejections
+		if len(disc.Candidates) > 0 || len(rej) > 0 || pol.Kind == compat.PolicyExact || pol.Kind == compat.PolicySeries {
+			entry.Status = "version_conflict"
+		}
+		entry.Reason = reason
+		return ts, entry
+	}
+	sel := res.Selected
+	ts.Path = sel.Path
+	ts.Version = sel.Raw
+	ts.Digest = sel.Digest
+	ts.Source = sel.Source
+	ts.Selected = sel.Version.String()
+	ts.Available = true
+	ts.Approved = true
+	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	entry.Status = "selected"
+	entry.Selected = sel.Version.String()
+	entry.Version = sel.Raw
+	entry.Digest = sel.Digest
+	entry.Source = sel.Source
+	return ts, entry
+}
+
+// resolveTypeScriptTool 组合本地项目 TypeScript 候选与系统 PATH 候选，严格校验项目约束。
+func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol compat.Policy, entry report.ResolutionEntry) (runner.ToolSelection, report.ResolutionEntry) {
+	var cands []compat.Candidate
+	var rej []string
+	var candNote []string
+	localByPath := map[string]runner.LocalTSCandidate{}
+	local := runner.DiscoverLocalTypeScript(root, t.AbsRoot)
+	if local.Found {
+		label := fmt.Sprintf("local %s %s", local.EntryPath, local.PackageVersion)
+		if !local.Usable {
+			label += "（未批准/不可用: " + local.Reason + "）"
+		}
+		candNote = append(candNote, label)
+		rej = append(rej, local.Rejections...)
+		if local.Usable && local.Approved {
+			c := compat.Candidate{
+				Tool: "typescript", Source: "local project", Priority: 1, Path: local.EntryPath, Digest: local.Digest,
+				Raw: local.Raw, Version: local.Version, Verified: true, Approved: true, Platform: runtime.GOOS + "/" + runtime.GOARCH,
+			}
+			cands = append(cands, c)
+			localByPath[local.EntryPath] = local
+		}
+	}
+	if pathCand, pathRej := runner.ProbePathTypeScript(root); pathRej != "" {
+		rej = append(rej, pathRej)
+	} else if pathCand != nil {
+		cands = append(cands, *pathCand)
+		candNote = append(candNote, fmt.Sprintf("system PATH %s %s", pathCand.Path, pathCand.Version.String()))
+	}
+	// 项目 package.json 约束不能被本地或全局版本悄悄替换。
+	if maj, minor, exact, ok := runner.TSProjectConstraint(t.AbsRoot); ok {
+		kept := make([]compat.Candidate, 0, len(cands))
+		for _, c := range cands {
+			compatible := true
+			if exact != nil {
+				compatible = c.Version.Compare(*exact) == 0
+			} else if minor > 0 {
+				compatible = c.Version.Major == maj && c.Version.Minor == minor
+			} else {
+				compatible = c.Version.Major == maj
+			}
+			if compatible {
+				kept = append(kept, c)
+				continue
+			}
+			want := fmt.Sprintf("%d.%d.x", maj, minor)
+			if exact != nil {
+				want = exact.String()
+			}
+			reason := fmt.Sprintf("项目固定 TypeScript %s，候选 %s %s 不兼容", want, c.Source, c.Version.String())
+			rej = append(rej, reason)
+		}
+		cands = kept
+	}
+	res := compat.Select("typescript", pol, req.Min, cands)
+	entry.Rejections = append(append([]string{}, rej...), res.Rejections...)
+	entry.Candidates = candNote
+	ts := runner.ToolSelection{Name: "typescript", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
+	if res.Selected == nil {
+		reason := res.Reason
+		if len(rej) > 0 {
+			reason = reason + "；" + strings.Join(rej, "；")
+		}
+		ts.Available = false
+		ts.Reason = reason
+		ts.Rejections = entry.Rejections
+		if local.Found && !local.Usable {
+			entry.Status = "unapproved_candidate"
+			entry.Reason = local.Reason
+			if entry.Reason == "" {
+				entry.Reason = reason
+			}
+		} else if len(rej) > 0 || len(cands) > 0 {
+			entry.Status = "version_conflict"
+			entry.Reason = reason
+		} else {
+			entry.Status = "unavailable"
+			entry.Reason = reason
+		}
+		return ts, entry
+	}
+	sel := res.Selected
+	ts.Path = sel.Path
+	ts.Version = sel.Raw
+	ts.Digest = sel.Digest
+	ts.Source = sel.Source
+	ts.Selected = sel.Version.String()
+	ts.Available = true
+	ts.Approved = true
+	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	if lc, ok := localByPath[sel.Path]; ok {
+		ts.Local = true
+		ts.TrustedLocal = true
+		ts.RuntimePath = lc.RuntimePath
+		ts.RuntimeVersion = lc.RuntimeVersion
+		ts.RuntimeDigest = lc.RuntimeDigest
+		ts.EntryKind = lc.EntryKind
+		ts.Format = lc.Format
+		ts.Source = lc.Source
+	} else {
+		ts.Source = "system PATH"
+	}
+	entry.Status = "selected"
+	entry.Selected = sel.Version.String()
+	entry.Version = sel.Raw
+	entry.Digest = sel.Digest
+	entry.Source = ts.Source
+	return ts, entry
+}
+
+// resolvePIOGCC 为 PlatformIO 工程发现并选择目标交叉编译器，未批准候选只报告不执行。
+func resolvePIOGCC(root string, t workspace.Target, req toolReq, pol compat.Policy, entry report.ResolutionEntry, cfg *config.Config, pio *runner.PIOInfo) (runner.ToolSelection, report.ResolutionEntry) {
+	explicit := ""
+	if cfg != nil && cfg.Toolchains != nil {
+		if tc, ok := cfg.Toolchains["gcc"]; ok {
+			explicit = tc.Path
+		}
+	}
+	disc := runner.DiscoverPlatformIOCompilers(root, t.AbsRoot, pio, explicit)
+	mcu := ""
+	if pio != nil && pio.Primary != nil {
+		mcu = runner.MCUDisplayName(pio.Primary.MCU)
+	}
+	var candNote []string
+	for _, c := range disc.Candidates {
+		candNote = append(candNote, fmt.Sprintf("%s %s %s", c.Source, c.Path, c.Version.String()))
+	}
+	rejections := append([]string{}, disc.Rejections...)
+	for _, u := range disc.Unapproved {
+		candNote = append(candNote, fmt.Sprintf("unapproved %s %s", u.Source, u.Path))
+		rejections = append(rejections, fmt.Sprintf("已发现 %s 交叉编译器（%s）尚未批准: %s", mcu, u.Source, u.Path))
+	}
+	entry.Candidates = candNote
+	entry.Rejections = rejections
+	ts := runner.ToolSelection{Name: "gcc", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
+	if disc.ExpectedPrefix != "" {
+		entry.Requirement = "target=" + disc.ExpectedPrefix
+	}
+	if disc.ExplicitError != "" {
+		ts.Available = false
+		ts.Reason = disc.ExplicitError
+		ts.Source = "显式工具链"
+		entry.Status = "tool_error"
+		entry.Reason = disc.ExplicitError
+		return ts, entry
+	}
+	if len(disc.Candidates) == 0 {
+		reason := "未找到已批准的 " + mcu + " 交叉编译器"
+		if len(disc.Unapproved) > 0 {
+			reason = fmt.Sprintf("已发现 %s 交叉编译器，尚未批准（%d 个候选）", mcu, len(disc.Unapproved))
+			entry.Status = "unapproved_candidate"
+		} else if len(rejections) > 0 {
+			entry.Status = "unavailable"
+		}
+		if len(rejections) > 0 {
+			reason += "；" + strings.Join(rejections, "；")
+		}
+		ts.Available = false
+		ts.Reason = reason
+		ts.Source = "PlatformIO toolchain"
+		ts.Rejections = rejections
+		entry.Reason = reason
+		return ts, entry
+	}
+	res := compat.Select("gcc", pol, req.Min, disc.Candidates)
+	entry.Rejections = append(entry.Rejections, res.Rejections...)
+	if res.Selected == nil {
+		reason := res.Reason
+		if len(rejections) > 0 {
+			reason += "；" + strings.Join(rejections, "；")
+		}
+		ts.Available = false
+		ts.Reason = reason
+		ts.Source = "PlatformIO toolchain"
+		entry.Status = "version_conflict"
+		entry.Reason = reason
+		return ts, entry
+	}
+	sel := res.Selected
+	ts.Path = sel.Path
+	ts.Version = sel.Raw
+	ts.Digest = sel.Digest
+	ts.Source = sel.Source
+	ts.Selected = sel.Version.String()
+	ts.Available = true
+	ts.Approved = true
+	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	entry.Status = "selected"
+	entry.Selected = sel.Version.String()
+	entry.Version = sel.Raw
+	entry.Digest = sel.Digest
+	entry.Source = sel.Source
+	return ts, entry
+}
+
+// buildTargetEnvironmentViews 从 PlatformIO 解析结果生成终端树观测与聚合警告。
+func buildTargetEnvironmentViews(tp *m6TargetPlan, root string, rcfg *config.Config, singleFile string) {
+	if tp == nil || tp.PIO == nil {
+		return
+	}
+	gccOK := false
+	if ts, ok := tp.ToolSelections["gcc"]; ok && ts.Available && ts.Selected != "" {
+		gccOK = true
+	}
+	for _, env := range tp.PIO.Envs {
+		if !env.Active && (tp.PIO.Primary == nil || env.Name != tp.PIO.Primary.Name) {
+			continue
+		}
+		mcu := runner.MCUDisplayName(env.MCU)
+		compiler := ""
+		if env.ToolchainPrefix != "" {
+			compiler = env.ToolchainPrefix + "-gcc"
+		}
+		approved := gccOK
+		if tp.PIO.Primary != nil && env.Name == tp.PIO.Primary.Name && !gccOK {
+			approved = false
+		}
+		tp.Observations = append(tp.Observations, report.ToolchainObservation{
+			Project: tp.Target.Project, Target: tp.Target.Name, Ecosystem: "platformio",
+			Environment: env.Name, MCU: mcu, Architecture: env.Architecture,
+			Toolchain: env.ToolchainPrefix, Compiler: compiler, Approved: approved, Active: env.Active,
+		})
+	}
+	gccUnapproved := false
+	gccReason := ""
+	for _, re := range tp.Resolution {
+		if re.Tool == "gcc" && re.Status != "selected" {
+			if re.Status == "unapproved_candidate" || strings.Contains(re.Reason, "尚未批准") || strings.Contains(strings.Join(re.Rejections, "；"), "未批准") {
+				gccUnapproved = true
+				gccReason = re.Reason
+			}
+		}
+	}
+	if gccUnapproved {
+		mcu := ""
+		if tp.PIO.Primary != nil {
+			mcu = runner.MCUDisplayName(tp.PIO.Primary.MCU)
+		}
+		units := translationUnitCount(root, tp.Target, rcfg, singleFile)
+		detail := ""
+		if gccReason != "" {
+			detail = gccReason
+		}
+		tp.Warnings = append(tp.Warnings, report.ToolWarning{
+			Project: tp.Target.Project, Target: tp.Target.Name, Engine: "gcc.syntax", Tool: "gcc",
+			Title:  "已发现 " + mcu + " 交叉编译器，尚未批准",
+			Detail: detail,
+			Impact: fmt.Sprintf("影响 %d 个翻译单元，已使用基础分析", units),
+			Count:  units,
+		})
+	}
+}
+
+// translationUnitCount 统计目标内 C/C++ 翻译单元数量（不含头文件）。
+func translationUnitCount(root string, t workspace.Target, rcfg *config.Config, singleFile string) int {
+	excludes := append([]string{}, rcfg.Project.Exclude...)
+	excludes = append(excludes, config.BusinessExcludePatterns(rcfg)...)
+	files, err := config.MatchFiles(root, rcfg.Project.Include, excludes)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, f := range files {
+		switch strings.ToLower(filepath.Ext(f.Rel)) {
+		case ".c", ".cc", ".cpp", ".cxx":
+			n++
+		}
+	}
+	return n
+}
+
+// resolveRustTool 解析配置的隔离 Rust 工具链（官方版本、通道或显式批准的自定义别名）。
+func resolveRustTool(root string, t workspace.Target, req toolReq, pol compat.Policy, entry report.ResolutionEntry, cfg *config.Config) (runner.ToolSelection, report.ResolutionEntry) {
+	tc := cfg.Toolchains["rust"]
+	disc := runner.DiscoverRustToolchain(root, t.AbsRoot, &tc)
+	var candNote []string
+	for _, c := range disc.Tools {
+		candNote = append(candNote, fmt.Sprintf("%s %s %s", c.Source, c.Path, c.Version.String()))
+	}
+	if disc.Spec.Channel != "" {
+		candNote = append(candNote, fmt.Sprintf("channel=%s kind=%s target=%s", disc.Spec.Channel, disc.Spec.Kind, disc.Spec.Target))
+	}
+	entry.Candidates = candNote
+	entry.Rejections = append([]string{}, disc.Rejections...)
+	ts := runner.ToolSelection{
+		Name: req.Name, Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities,
+		Provider: disc.Spec.Provider, Channel: disc.Spec.Channel, RustTarget: disc.Spec.Target,
+		ToolchainKind: disc.Spec.Kind, ToolchainRoot: disc.Spec.ToolchainRoot,
+		RustupHome: disc.Spec.RustupHome, CargoHome: disc.Spec.CargoHome,
+	}
+	if disc.Reason != "" {
+		ts.Available = false
+		ts.Reason = disc.Reason
+		ts.Source = disc.Spec.Provider
+		if disc.Unapproved {
+			entry.Status = "unapproved_candidate"
+		} else {
+			entry.Status = "tool_error"
+		}
+		entry.Reason = disc.Reason
+		return ts, entry
+	}
+	cand, ok := disc.Tools[req.Name]
+	if !ok {
+		reason := "Rust 工具链缺少 " + req.Name + " 候选"
+		ts.Available = false
+		ts.Reason = reason
+		entry.Status = "unavailable"
+		entry.Reason = reason
+		return ts, entry
+	}
+	res := compat.Select(req.Name, pol, req.Min, []compat.Candidate{cand})
+	entry.Rejections = append(entry.Rejections, res.Rejections...)
+	if res.Selected == nil {
+		ts.Available = false
+		ts.Reason = res.Reason
+		ts.Source = disc.Spec.Provider
+		entry.Status = "version_conflict"
+		entry.Reason = res.Reason
+		return ts, entry
+	}
+	sel := res.Selected
+	ts.Path = sel.Path
+	ts.Version = sel.Raw
+	ts.Digest = sel.Digest
+	ts.Source = disc.Spec.Provider
+	ts.Selected = sel.Version.String()
+	ts.Available = true
+	ts.Approved = true
+	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+	if req.Name == "rustc" {
+		if disc.Spec.Target != "" {
+			entry.Requirement = "target=" + disc.Spec.Target
+		} else if disc.Spec.Channel != "" {
+			entry.Requirement = "channel=" + disc.Spec.Channel
+		}
+	}
+	entry.Status = "selected"
+	entry.Selected = sel.Version.String()
+	entry.Version = sel.Raw
+	entry.Digest = sel.Digest
+	entry.Source = disc.Spec.Provider
+	return ts, entry
+}
+
+// buildRustEnvironmentView 将隔离 Rust 工具链解析结果写入观测与聚合警告。
+func buildRustEnvironmentView(tp *m6TargetPlan, cfg *config.Config) {
+	if tp == nil {
+		return
+	}
+	rustcTS, ok := tp.ToolSelections["rustc"]
+	if !ok || rustcTS.Provider == "" {
+		return
+	}
+	tc, hasCfg := config.ToolchainConfig{}, false
+	if cfg != nil && cfg.Toolchains != nil {
+		tc, hasCfg = cfg.Toolchains["rust"]
+	}
+	spec := &runner.RustToolchainSpec{
+		Configured: true, Provider: rustcTS.Provider, ConfiguredFor: tc.Provider,
+		Channel: rustcTS.Channel, Target: rustcTS.RustTarget, Kind: rustcTS.ToolchainKind,
+		ToolchainRoot: rustcTS.ToolchainRoot, BinDir: "",
+		RustupHome: rustcTS.RustupHome, CargoHome: rustcTS.CargoHome, AllowCustom: tc.AllowCustom,
+	}
+	if hasCfg && spec.ConfiguredFor == "" {
+		if tc.Path != "" {
+			spec.ConfiguredFor = "path"
+		} else {
+			spec.ConfiguredFor = "rustup"
+		}
+	}
+	if rustcTS.Available {
+		spec.RustcPath = rustcTS.Path
+		spec.RustcVersion = rustcTS.Version
+		if c, ok := tp.ToolSelections["cargo"]; ok && c.Available {
+			spec.CargoPath = c.Path
+			spec.CargoVersion = c.Version
+		}
+		if c, ok := tp.ToolSelections["clippy"]; ok && c.Available {
+			spec.ClippyPath = c.Path
+			spec.ClippyVersion = c.Version
+		}
+	}
+	tp.Rust = spec
+	channel := rustcTS.Channel
+	if channel == "" {
+		channel = rustcTS.Selected
+	}
+	tp.Observations = append(tp.Observations, report.ToolchainObservation{
+		Project: tp.Target.Project, Target: tp.Target.Name, Ecosystem: "rust",
+		Channel: channel, RustTarget: rustcTS.RustTarget, Provider: rustcTS.Provider,
+		Kind: rustcTS.ToolchainKind, Approved: rustcTS.Available, Active: true,
+	})
+	if !rustcTS.Available && (strings.Contains(rustcTS.Reason, "尚未批准") || strings.Contains(rustcTS.Reason, "未批准")) {
+		title := "已发现 Rust 工具链，尚未批准"
+		if rustcTS.ToolchainKind == "custom-alias" {
+			title = "已发现自定义 Rust 工具链，尚未批准"
+		}
+		tp.Warnings = append(tp.Warnings, report.ToolWarning{
+			Project: tp.Target.Project, Target: tp.Target.Name, Engine: "rust.clippy", Tool: "clippy",
+			Title: title, Detail: rustcTS.Reason, Impact: "已使用基础分析",
+		})
+	}
 }
 
 // basicToolNotices 在 basic 模式只声明不探测外部工具，保证零子进程。
@@ -807,6 +1336,9 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 			if err := applyLocalLockFieldsM6(lock, plan); err != nil {
 				return nil, err
 			}
+			if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
+				return nil, err
+			}
 			return lock, nil
 		}
 		// schema 1 配置显式迁移到 schema 2 锁。
@@ -831,6 +1363,9 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 			return nil, err
 		}
 		if err := applyLocalLockFieldsM6(lock, plan); err != nil {
+			return nil, err
+		}
+		if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
 			return nil, err
 		}
 		return lock, nil
@@ -871,7 +1406,71 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 	if err := applyLocalLockFieldsM6(lock, plan); err != nil {
 		return nil, err
 	}
+	if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
+		return nil, err
+	}
 	return lock, nil
+}
+
+// applyEvidenceDigestLock 将工作区 facts 证据目录摘要写入锁；无证据时保持空字段兼容旧锁。
+func applyEvidenceDigestLock(lock *config.Lock, root string) error {
+	digest, err := evidenceDirDigest(root)
+	if err != nil {
+		return err
+	}
+	lock.EvidenceDigest = digest
+	return nil
+}
+
+// evidenceDirDigest 计算 .yofut/evidence 目录内所有普通文件的稳定摘要。
+func evidenceDirDigest(root string) (string, error) {
+	dir := filepath.Join(root, ".yofut", "evidence")
+	st, err := os.Lstat(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("读取 facts 证据目录失败: %w", err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return "", fmt.Errorf("facts 证据目录必须为普通目录且不能是链接")
+	}
+	entries := map[string][]byte{}
+	err = filepath.WalkDir(dir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if p == dir {
+			return nil
+		}
+		info, lerr := os.Lstat(p)
+		if lerr != nil {
+			return lerr
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("facts 证据目录含符号链接: %s", filepath.ToSlash(p))
+		}
+		if d.IsDir() {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return rerr
+		}
+		entries[filepath.ToSlash(rel)] = data
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("计算 facts 证据摘要失败: %w", err)
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+	return config.HashEntries(entries), nil
 }
 
 // applyLocalLockFieldsM6 按计划中的本地来源计算锁扩展字段。

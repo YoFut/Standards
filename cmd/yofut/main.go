@@ -297,6 +297,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdCheck(opt, "check", rest, stdout, stderr)
 	case "discover":
 		return cmdDiscover(opt, rest, stdout, stderr)
+	case "trust":
+		return cmdTrust(opt, rest, stdout, stderr)
+	case "facts":
+		return cmdFacts(opt, rest, stdout, stderr)
 	case "compatibility":
 		return cmdCompatibility(opt, rest, stdout, stderr)
 	case "lock":
@@ -347,6 +351,8 @@ func usageText() string {
   doctor              检查工具可用性、版本、文件覆盖与目标环境（--deep 深度探测）
   verify              校验配置、锁、预设、例外、基线与适配器可用性
   discover            仅读取声明性元数据，输出现有/候选工程与冲突
+  trust list|approve-tool|approve-collector|revoke-tool  管理本地工具与 facts 采集器信任审批
+  facts verify [--rule ID]  离线验证本地 facts-v1 规则命中/通过夹具（仅自测，不进入生产）
   lint                快速静态检查（默认 basic，不具发布资格）
   check [PATH]        执行所选预设全部要求（默认 auto；PATH 可为目录或单文件）
   docs generate|check 生成或只读核验规则参考页

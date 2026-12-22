@@ -15,6 +15,7 @@ import (
 	"github.com/YoFut/Standards/internal/compat"
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/console"
+	"github.com/YoFut/Standards/internal/facts"
 	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 	"github.com/YoFut/Standards/internal/runner"
@@ -205,6 +206,8 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			rep.Capabilities = append(rep.Capabilities, c)
 		}
 		rep.Failures = append(rep.Failures, tp.PlanFailures...)
+		rep.Observations = append(rep.Observations, tp.Observations...)
+		rep.Warnings = append(rep.Warnings, tp.Warnings...)
 		if hasPreset(tp.Sel, "starter-go") {
 			hasStarter = true
 		}
@@ -237,7 +240,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			Root: tp.Target.AbsRoot, Config: tp.RunnerCfg, Selection: tp.Sel,
 			Mode: modeType, AnalysisMode: mode, Project: tp.Target.Project, Target: tp.Target.Name,
 			Kind: tp.Target.Kind, SingleFile: singleForTarget, ToolSelections: tp.ToolSelections,
-			Observer: observer,
+			WorkspaceRoot: plan.Root, PIO: tp.PIO, Rust: tp.Rust, Observer: observer,
 		})
 		if cancel != nil {
 			cancel()
@@ -270,6 +273,21 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			if !seenTool[t.Name] {
 				seenTool[t.Name] = true
 				allTools = append(allTools, t)
+			}
+		}
+		for _, ex := range res.Executions {
+			ex.Project = tp.Target.Project
+			ex.Target = tp.Target.Name
+			rep.Executions = append(rep.Executions, ex)
+		}
+		if mode == "auto" {
+			for _, re := range tp.Resolution {
+				if re.Tool == "node" || re.Status == "declarative" || re.Status == "not_probed" || re.Status == "selected" {
+					continue
+				}
+				rep.Degraded = append(rep.Degraded, report.Degraded{
+					Project: tp.Target.Project, Target: tp.Target.Name, Tool: re.Tool, Reason: re.Reason,
+				})
 			}
 		}
 		nativeEngines := map[string]bool{}
@@ -310,6 +328,20 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		rep.Projects = append(rep.Projects, *ps)
 	}
 	rep.Tools = append(rep.Tools, allTools...)
+	// 跨目标去重同一诊断，避免嵌套归属重复计数。
+	{
+		seen := map[string]bool{}
+		deduped := make([]report.Diagnostic, 0, len(rep.Diagnostics))
+		for _, d := range rep.Diagnostics {
+			key := d.ID + "|" + d.Project + "|" + d.Target + "|" + d.Path + "|" + fmt.Sprint(d.Line, "|", d.Column, "|", d.Symbol)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			deduped = append(deduped, d)
+		}
+		rep.Diagnostics = deduped
+	}
 	// 证据（基线/例外）沿工作区根应用。
 	kept, exHits, baseHits, evidenceFailures := config.ApplyEvidence(plan.Root, plan.Cat, rep.Diagnostics)
 	rep.Diagnostics = kept
@@ -372,7 +404,17 @@ func joinNotice(existing, add string) string {
 	if existing == "" {
 		return add
 	}
-	return existing + "；" + add
+	seen := map[string]bool{}
+	var parts []string
+	for _, part := range append(strings.Split(existing, "；"), add) {
+		part = strings.TrimSpace(part)
+		if part == "" || seen[part] {
+			continue
+		}
+		seen[part] = true
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, "；")
 }
 
 func containsString(list []string, s string) bool {
@@ -458,6 +500,18 @@ func cmdDiscover(opt *cliOptions, rest []string, stdout, stderr io.Writer) int {
 			Languages: t.Languages, Ownership: t.Ownership, Criteria: t.Criteria, Ambiguous: t.Ambiguous, Toolchain: t.Toolchain,
 		})
 	}
+	type graphView struct {
+		Key       string   `json:"key"`
+		Root      string   `json:"root"`
+		Ecosystem string   `json:"ecosystem"`
+		Configs   []string `json:"configs"`
+		Target    string   `json:"target,omitempty"`
+		Edges     []string `json:"edges,omitempty"`
+	}
+	graphs := make([]graphView, 0, len(disc.Graph))
+	for _, g := range disc.Graph {
+		graphs = append(graphs, graphView{Key: g.Key, Root: g.Root, Ecosystem: g.Ecosystem, Configs: g.Configs, Target: g.Target, Edges: g.Edges})
+	}
 	if opt.format == "json" {
 		obj := struct {
 			Schema    int                  `json:"schema"`
@@ -465,7 +519,8 @@ func cmdDiscover(opt *cliOptions, rest []string, stdout, stderr io.Writer) int {
 			Explicit  bool                 `json:"explicit"`
 			Targets   []targetView         `json:"targets"`
 			Conflicts []workspace.Conflict `json:"conflicts"`
-		}{Schema: 1, Workspace: disc.WorkspaceName, Explicit: disc.Explicit, Targets: views, Conflicts: disc.Conflicts}
+			Graph     []graphView          `json:"graph"`
+		}{Schema: 1, Workspace: disc.WorkspaceName, Explicit: disc.Explicit, Targets: views, Conflicts: disc.Conflicts, Graph: graphs}
 		if obj.Conflicts == nil {
 			obj.Conflicts = []workspace.Conflict{}
 		}
@@ -509,7 +564,7 @@ func runDoctorDeepM6(opt *cliOptions, stdout, stderr io.Writer) int {
 	for _, id := range plan.Cat.RuleOrder {
 		r := plan.Cat.Rules[id]
 		if r.Status == "implemented" || r.Status == "partial" {
-			if !runner.CheckImplemented(r.Check) {
+			if !ruleExecutable(r) {
 				checks = append(checks, checkEntry{Name: "规则实现 " + id, OK: false, Detail: "声明实现但未登记可信执行器"})
 			} else {
 				registered++
@@ -523,7 +578,7 @@ func runDoctorDeepM6(opt *cliOptions, stdout, stderr io.Writer) int {
 		mandatoryMissing := 0
 		for _, sr := range tp.Sel.Rules {
 			r := sr.Rule
-			implemented := (r.Status == "implemented" || r.Status == "partial") && runner.CheckImplemented(r.Check)
+			implemented := (r.Status == "implemented" || r.Status == "partial") && ruleExecutable(r)
 			if !implemented {
 				unsupportedIDs = append(unsupportedIDs, r.ID)
 				if catalog.IsMandatory(sr.Severity) {
@@ -588,4 +643,15 @@ func hasEngine(sel *catalog.Selection, engine string) bool {
 		}
 	}
 	return false
+}
+
+// ruleExecutable 判断规则是否具备可信执行入口：facts-v1 由受限解释器执行，其余必须有登记检查器。
+func ruleExecutable(r *catalog.Rule) bool {
+	if r == nil {
+		return false
+	}
+	if r.Evaluator() == facts.EvaluatorName {
+		return true
+	}
+	return runner.CheckImplemented(r.Check)
 }
