@@ -275,6 +275,7 @@ func TestPublicAssets(t *testing.T) {
 		case len(parts) == 3 && parts[0] == "rules" && strings.HasPrefix(parts[2], "YF-") && strings.HasSuffix(name, ".toml"):
 		case len(parts) == 2 && parts[0] == "presets" && strings.HasSuffix(name, ".toml"):
 		case len(parts) >= 3 && parts[0] == "fixtures" && strings.HasPrefix(parts[1], "YF-"):
+		case name == "compatibility/targets.toml":
 		default:
 			t.Errorf("非公共资源被嵌入: %s", name)
 		}

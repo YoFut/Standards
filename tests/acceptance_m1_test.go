@@ -356,7 +356,7 @@ func TestA07ToolAndLoadFailures(t *testing.T) {
 		initStarter(t, dir)
 		emptyPath := t.TempDir()
 		env := envWithoutPath(emptyPath)
-		res := runYofut(t, dir, env, "check", "--ci", "--frozen", "--format", "json", "--root", dir)
+		res := runYofut(t, dir, env, "check", "--mode", "native", "--ci", "--frozen", "--format", "json", "--root", dir)
 		if res.Exit != 2 {
 			t.Fatalf("工具缺失应返回 2，实际 %d\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
 		}
@@ -373,7 +373,7 @@ func TestA07ToolAndLoadFailures(t *testing.T) {
 		initStarter(t, dir)
 		fakeDir := buildFakeGo(t)
 		env := envWithoutPath(fakeDir)
-		res := runYofut(t, dir, env, "check", "--ci", "--frozen", "--format", "json", "--root", dir)
+		res := runYofut(t, dir, env, "check", "--mode", "native", "--ci", "--frozen", "--format", "json", "--root", dir)
 		if res.Exit != 2 {
 			t.Fatalf("工具输出损坏应返回 2，实际 %d\nstdout=%s\nstderr=%s", res.Exit, res.Stdout, res.Stderr)
 		}
