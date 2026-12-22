@@ -42,6 +42,16 @@ type Conflict struct {
 	Reason  string   `json:"reason"`
 }
 
+// GraphNode 表示工程图中一个以生态与声明文件定位的节点。
+type GraphNode struct {
+	Key       string   `json:"key"`
+	Root      string   `json:"root"`
+	Ecosystem string   `json:"ecosystem"`
+	Configs   []string `json:"configs"`
+	Target    string   `json:"target,omitempty"`
+	Edges     []string `json:"edges,omitempty"`
+}
+
 // Result 表示一次声明式工程发现结果。
 type Result struct {
 	Root          string
@@ -49,6 +59,7 @@ type Result struct {
 	Explicit      bool
 	Targets       []Target
 	Conflicts     []Conflict
+	Graph         []GraphNode
 }
 
 var skipDirs = map[string]bool{
@@ -91,7 +102,9 @@ func Discover(root string, cfg *config.Config) (*Result, error) {
 			res.Targets = append(res.Targets, t)
 		}
 		sort.SliceStable(res.Targets, func(i, j int) bool { return res.Targets[i].Name < res.Targets[j].Name })
+		res.Targets = excludeNestedTargets(rootAbs, res.Targets)
 		res.Conflicts = detectConflicts(rootAbs, res.Targets)
+		res.Graph = buildExplicitGraph(res.Targets)
 		return res, nil
 	}
 	if cfg != nil {
@@ -142,8 +155,11 @@ func Discover(root string, cfg *config.Config) (*Result, error) {
 	for i := range targets {
 		targets[i].Recommended = true
 	}
+	sort.SliceStable(targets, func(i, j int) bool { return targets[i].Root < targets[j].Root })
+	targets = excludeNestedTargets(rootAbs, targets)
 	res.Targets = targets
 	res.Conflicts = detectConflicts(rootAbs, res.Targets)
+	res.Graph = buildManifestGraph(found, res.Targets)
 	return res, nil
 }
 
@@ -160,6 +176,8 @@ type manifestInfo struct {
 	vue         bool
 	pnpm        bool
 	tsRefs      []string
+	configs     []string
+	pnpmGlobs   []string
 }
 
 // scanManifests 仅读取工作区内声明性清单文件，不执行任何程序。
@@ -197,30 +215,52 @@ func scanManifests(root string) (map[string]*manifestInfo, error) {
 			dir = "."
 		}
 		base := d.Name()
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		record := func(m *manifestInfo) {
+			for _, existing := range m.configs {
+				if existing == base {
+					return
+				}
+			}
+			m.configs = append(m.configs, base)
+		}
 		switch base {
 		case "go.mod":
-			get(dir).goMod = true
+			m := get(dir)
+			m.goMod = true
+			record(m)
 		case "go.work":
 			m := get(dir)
 			m.goWork = true
+			record(m)
 			if data, rerr := os.ReadFile(p); rerr == nil {
 				m.goWorkUse = parseGoWorkUse(string(data))
 			}
 		case "Cargo.toml":
-			get(dir).cargo = true
+			m := get(dir)
+			m.cargo = true
+			record(m)
 		case "platformio.ini":
-			get(dir).platformio = true
+			m := get(dir)
+			m.platformio = true
+			record(m)
 		case "compile_commands.json":
-			get(dir).compileDB = true
+			m := get(dir)
+			m.compileDB = true
+			record(m)
 		case "tsconfig.json":
 			m := get(dir)
 			m.tsconfig = true
+			record(m)
 			if data, rerr := os.ReadFile(p); rerr == nil {
 				m.tsRefs = parseTSConfigReferences(data)
 			}
 		case "package.json":
 			m := get(dir)
 			m.packageJSON = true
+			record(m)
 			if data, rerr := os.ReadFile(p); rerr == nil {
 				var pkg struct {
 					Dependencies    map[string]any `json:"dependencies"`
@@ -238,7 +278,12 @@ func scanManifests(root string) (map[string]*manifestInfo, error) {
 				}
 			}
 		case "pnpm-workspace.yaml":
-			get(dir).pnpm = true
+			m := get(dir)
+			m.pnpm = true
+			record(m)
+			if data, rerr := os.ReadFile(p); rerr == nil {
+				m.pnpmGlobs = parsePnpmWorkspacePackages(string(data))
+			}
 		}
 		return nil
 	})
@@ -246,6 +291,47 @@ func scanManifests(root string) (map[string]*manifestInfo, error) {
 		return nil, fmt.Errorf("扫描工作区清单失败: %w", err)
 	}
 	return found, nil
+}
+
+// parsePnpmWorkspacePackages 读取 pnpm-workspace.yaml 的 packages 列表，仅作声明性解析。
+func parsePnpmWorkspacePackages(content string) []string {
+	var out []string
+	inPackages := false
+	for _, line := range strings.Split(content, "\n") {
+		raw := strings.TrimRight(line, "\r")
+		trim := strings.TrimSpace(raw)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && strings.HasPrefix(trim, "packages:") {
+			inPackages = true
+			rest := strings.TrimSpace(strings.TrimPrefix(trim, "packages:"))
+			if strings.HasPrefix(rest, "[") {
+				rest = strings.TrimSuffix(strings.TrimPrefix(rest, "["), "]")
+				for _, part := range strings.Split(rest, ",") {
+					if v := strings.Trim(strings.TrimSpace(part), `"'`); v != "" {
+						out = append(out, v)
+					}
+				}
+				inPackages = false
+			}
+			continue
+		}
+		if inPackages {
+			if !strings.HasPrefix(raw, " ") && !strings.HasPrefix(raw, "\t") && strings.Contains(trim, ":") {
+				inPackages = false
+				continue
+			}
+			if strings.HasPrefix(trim, "-") {
+				v := strings.TrimSpace(strings.TrimPrefix(trim, "-"))
+				v = strings.Trim(v, `"'`)
+				if v != "" && !strings.HasPrefix(v, "!") {
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	return out
 }
 
 func parseGoWorkUse(content string) []string {
@@ -424,11 +510,197 @@ func buildDiscoveredTargets(root string, found map[string]*manifestInfo) []Targe
 		// 精确排除嵌套目标根，避免父子目标重复扫描同一源码（除非显式共享头文件场景）。
 		out = append(out, t)
 	}
+	assignUniqueTargetNames(out)
 	// 如果存在父目标覆盖子目标目录，记录尝试但不删除；归属冲突在 detectConflicts 中报告。
 	for i := range out {
 		if len(out[i].Presets) == 0 {
 			out[i].Recommended = true
 		}
+	}
+	return out
+}
+
+// assignUniqueTargetNames 为同名目录生成稳定唯一的工程目标名。
+func assignUniqueTargetNames(targets []Target) {
+	seen := map[string]int{}
+	for i := range targets {
+		name := targets[i].Name
+		seen[name]++
+		if seen[name] == 1 {
+			continue
+		}
+		root := targets[i].Root
+		if root == "." {
+			root = "root"
+		}
+		candidate := strings.ReplaceAll(strings.ReplaceAll(root, "/", "-"), "\\", "-")
+		base := candidate
+		n := 2
+		for {
+			dup := false
+			for j := range targets {
+				if j != i && targets[j].Name == candidate {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				break
+			}
+			candidate = fmt.Sprintf("%s-%d", base, n)
+			n++
+		}
+		targets[i].Name = candidate
+	}
+}
+
+// excludeNestedTargets 让父目标排除独立子目标根，避免共享文件重复计数与重复诊断。
+func excludeNestedTargets(root string, targets []Target) []Target {
+	for i := range targets {
+		parent := &targets[i]
+		for j := range targets {
+			if i == j {
+				continue
+			}
+			child := &targets[j]
+			if child.Root == parent.Root {
+				continue
+			}
+			if !relUnder(parent.Root, child.Root) {
+				continue
+			}
+			rel := child.Root
+			if parent.Root != "." {
+				rel = strings.TrimPrefix(child.Root, parent.Root+"/")
+			}
+			rel = strings.Trim(rel, "/")
+			if rel == "" {
+				continue
+			}
+			for _, pat := range []string{rel, rel + "/**"} {
+				if !containsPattern(parent.Exclude, pat) {
+					parent.Exclude = append(parent.Exclude, pat)
+				}
+			}
+		}
+	}
+	return targets
+}
+
+func containsPattern(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+// relUnder 判断 b 是否严格位于 a 之下（均为 / 分隔相对路径，"." 为根）。
+func relUnder(a, b string) bool {
+	if a == b {
+		return false
+	}
+	if a == "." {
+		return b != "." && !strings.HasPrefix(b, "../")
+	}
+	return strings.HasPrefix(b, a+"/")
+}
+
+// buildExplicitGraph 为显式配置工程构造节点图。
+func buildExplicitGraph(targets []Target) []GraphNode {
+	var nodes []GraphNode
+	for _, t := range targets {
+		nodes = append(nodes, GraphNode{
+			Key:       t.Root + "|" + t.Kind + "|" + "explicit",
+			Root:      t.Root,
+			Ecosystem: t.Kind,
+			Configs:   []string{config.ConfigFileName},
+			Target:    t.Name,
+		})
+	}
+	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Key < nodes[j].Key })
+	return nodes
+}
+
+// buildManifestGraph 将目录清单转换为工程图节点与依赖边。
+func buildManifestGraph(found map[string]*manifestInfo, targets []Target) []GraphNode {
+	targetByRoot := map[string]string{}
+	for _, t := range targets {
+		targetByRoot[t.Root] = t.Name
+	}
+	dirs := make([]string, 0, len(found))
+	for d := range found {
+		dirs = append(dirs, d)
+	}
+	sort.Strings(dirs)
+	var nodes []GraphNode
+	for _, dir := range dirs {
+		m := found[dir]
+		baseKey := dir
+		ecosystems := []string{}
+		if m.goWork || m.goMod {
+			ecosystems = append(ecosystems, "go")
+		}
+		if m.cargo {
+			ecosystems = append(ecosystems, "rust")
+		}
+		if m.platformio {
+			ecosystems = append(ecosystems, "platformio")
+		}
+		if m.compileDB {
+			ecosystems = append(ecosystems, "c")
+		}
+		if m.packageJSON || m.tsconfig || m.pnpm {
+			ecosystems = append(ecosystems, "js")
+		}
+		for _, eco := range ecosystems {
+			var edges []string
+			switch eco {
+			case "go":
+				for _, use := range m.goWorkUse {
+					if p := path.Clean(path.Join(dir, use)); p != ".." && !strings.HasPrefix(p, "../") {
+						edges = append(edges, p)
+					}
+				}
+			case "js":
+				for _, ref := range m.tsRefs {
+					p := path.Clean(path.Join(dir, ref))
+					if p != ".." && !strings.HasPrefix(p, "../") {
+						edges = append(edges, p)
+					}
+				}
+				for _, glob := range m.pnpmGlobs {
+					if p := path.Clean(path.Join(dir, strings.TrimSuffix(glob, "/*"))); p != ".." && !strings.HasPrefix(p, "../") {
+						edges = append(edges, p)
+					}
+				}
+			}
+			sort.Strings(edges)
+			edges = dedupeStrings(edges)
+			nodes = append(nodes, GraphNode{
+				Key:       baseKey + "|" + eco + "|" + strings.Join(m.configs, "+"),
+				Root:      dir,
+				Ecosystem: eco,
+				Configs:   append([]string{}, m.configs...),
+				Target:    targetByRoot[dir],
+				Edges:     edges,
+			})
+		}
+	}
+	sort.SliceStable(nodes, func(i, j int) bool { return nodes[i].Key < nodes[j].Key })
+	return nodes
+}
+
+func dedupeStrings(in []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range in {
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
 	}
 	return out
 }
@@ -494,14 +766,19 @@ func detectConflicts(root string, targets []Target) []Conflict {
 	for i := 0; i < len(targets); i++ {
 		for j := i + 1; j < len(targets); j++ {
 			a, b := targets[i], targets[j]
-			if rootsOverlap(a.Root, b.Root) {
+			if a.Root == b.Root {
 				conflicts = append(conflicts, Conflict{
-					Path:    commonRoot(a.Root, b.Root),
+					Path:    a.Root,
 					Targets: []string{a.Name, b.Name},
-					Reason:  "工程根存在包含关系；共享文件按目标分别分析并在报告中标注归属来源",
+					Reason:  "工程根相同；共享文件按目标分别分析并在报告中标注归属来源",
 				})
 				targets[i].Ambiguous = true
 				targets[j].Ambiguous = true
+				continue
+			}
+			// 嵌套目标已由父目标显式排除，按最近有效配置独立归属，不视为冲突。
+			if relUnder(a.Root, b.Root) || relUnder(b.Root, a.Root) {
+				continue
 			}
 		}
 	}
