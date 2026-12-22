@@ -101,8 +101,9 @@
 
 - 新增 `internal/progress` 事件模型（Plan/Target/Engine/Diagnostic/Failure/Capability）与 `internal/console` 渲染层。
 - `runner` 通过可选 `Observer` 发出结构化事件，不改变 `Result`/覆盖/退出码语义；`check`/`lint` 文本模式串行流式输出到 stderr，最终分组报告写 stdout；JSON 模式保持单对象、无颜色、无进度。
-- 支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--max-issues N`、`--verbose`、`--quiet`、`--no-color`、`--no-progress`；doctor/verify/discover 文本输出复用同一调色板。
-- 测试：`internal/console/console_test.go`（颜色解析、分组、截断、quiet、plain/tty/verbose 事件）与 `tests/m6_ux_test.go`（JSON 纯净性、非 TTY 无色、流式行、分组/截断/quiet/非法参数）。
+- 支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--width auto|N`、`--max-issues N`、`--verbose`、`--quiet`、`--no-color`、`--no-progress`；`--help`、`version`/`rules`/`explain`/`docs`/`init`/`doctor`/`verify`/`discover`/`lock`/`baseline`/`contract`/`compatibility`/`check` 文本输出统一复用调色板，JSON 与非 TTY 保持纯净。
+- 宽度感知排版：Windows Console API / Linux TIOCGWINSZ / COLUMNS / 回退 100；CJK 按 2 列；规则级折叠（标题与修复只显示一次，逐条命中紧凑定位并中间省略长路径），file/kind 分组紧凑行；标题/说明/修复/能力提示/覆盖信息均随宽度换行。
+- 测试：`internal/console/console_test.go`、`internal/console/width_test.go`（显示宽度、CJK 换行、中间省略、折叠与行宽上限）与 `tests/m6_ux_test.go`（JSON 纯净性、非 TTY 无色、流式行、分组/截断/quiet/非法参数、全命令颜色与 `--width 60` 行宽验收）。
 
 ## 断点与下一条动作
 

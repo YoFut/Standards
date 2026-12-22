@@ -52,8 +52,9 @@ go build -o ./yofut.exe ./cmd/yofut
 ./yofut.exe check --project <目标名> --mode auto --format json --root <工作区目录>
 
 # 终端交互（文本模式；JSON 模式始终保持单对象且无颜色/进度）
-./yofut.exe check --format text --color auto --progress auto --group-by rule --root <目录>
-./yofut.exe check --format text --color always --progress plain --verbose --root <目录>
+./yofut.exe --help --color auto
+./yofut.exe check --format text --color auto --progress auto --group-by rule --width auto --root <目录>
+./yofut.exe check --format text --color always --progress plain --width 100 --verbose --root <目录>
 ./yofut.exe check --format text --quiet --max-issues 50 --root <目录>
 
 ./yofut.exe doctor --deep --mode auto --format json --root <目录>
@@ -76,7 +77,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1
 - 配置文件固定为项目根 `.yofut.toml`（schema 1 单工程或 schema 2 多工程），锁文件为 `.yofut.lock`（JSON）；schema 1 旧锁保持既有精确语义，schema 2 支持 `range`（系列策略、补丁不漂移）与 `exact`（固定版本/摘要）策略；漂移返回 2，需显式 `yofut lock --update [--strategy range|exact]`。
 - M6 混合分析与工具使用方式见 [M6 规范](docs/m6.md) 与下节命令：`basic` 纯内置零外部进程，`auto` 基础+可选批准工具，`native` 要求所选原生能力可用。
 - 工具默认离线运行，不执行被检查仓库的脚本，不写业务源码；业务项目不链接本工具。
-- 终端交互：`--color auto|always|never`（遵循 `NO_COLOR`/`FORCE_COLOR`/CI）、`--progress auto|tty|plain|none`（串行阶段流式输出到 stderr，非 TTY 自动 plain）、`--group-by rule|file|kind`、`--max-issues N`、`--verbose`（实时逐条诊断）、`--quiet`（仅错误/故障与摘要）。文本最终报告写 stdout，JSON 模式不输出颜色或进度。
+- 终端交互：`--color auto|always|never`（遵循 `NO_COLOR`/`FORCE_COLOR`/CI；`--help`、`version`/`rules`/`explain`/`docs`/`init`/`doctor`/`verify`/`discover`/`lock`/`baseline`/`contract`/`compatibility`/`check` 文本输出统一着色）、`--progress auto|tty|plain|none`（串行阶段流式输出到 stderr，非 TTY 自动 plain）、`--group-by rule|file|kind`、`--width auto|N`（终端显示宽度，CJK 按 2 列计算；默认读取终端宽度，回退 100）、`--max-issues N`、`--verbose`、`--quiet`。默认 `rule` 分组采用规则级折叠：标题与修复说明只显示一次，逐条命中仅列 `路径:行:列 + 符号`，长路径中间省略；文本最终报告写 stdout，JSON 模式不输出颜色或进度。
 - 验收测试基于编译后的二进制黑盒执行：`go test ./...`（其中 `tests/` 覆盖 A01–A18、L01–L06、W01–W20 与全部 62 条规则正反夹具的 auto 与 basic 模式）。
 - 规则能力清单见 [docs/m6-capabilities.md](docs/m6-capabilities.md)，兼容性状态见 [docs/compatibility-report.md](docs/compatibility-report.md)，未验证与阻塞项见 [docs/m6-progress.md](docs/m6-progress.md)。
 
