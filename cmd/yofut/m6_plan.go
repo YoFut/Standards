@@ -792,6 +792,8 @@ func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Poli
 	entry.Rejections = append([]string{}, rej...)
 	entry.Rejections = append(entry.Rejections, res.Rejections...)
 	entry.Candidates = candNote
+	eligible := countEligibleCandidates(cands, min, pol)
+	fillResolutionCounts(&entry, len(disc.Candidates)+len(disc.Rejections), eligible, res.Selected != nil, "go")
 	ts := runner.ToolSelection{Name: "go", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
 	if res.Selected == nil {
 		reason := "go 工具不可用: " + res.Reason
@@ -823,6 +825,67 @@ func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Poli
 	entry.Digest = sel.Digest
 	entry.Source = sel.Source
 	return ts, entry
+}
+
+// countEligibleCandidates 统计满足已批准、最低版本与策略约束的候选数。
+func countEligibleCandidates(cands []compat.Candidate, min *compat.Version, pol compat.Policy) int {
+	n := 0
+	for _, c := range cands {
+		if !c.Approved || c.PreRewind {
+			continue
+		}
+		if c.Version.Major == 0 && c.Version.Minor == 0 && c.Version.Patch == 0 {
+			continue
+		}
+		if min != nil && c.Version.Compare(*min) < 0 {
+			continue
+		}
+		if pol.Kind != compat.PolicyAuto && !pol.Match(c.Version) {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+// fillResolutionCounts 汇总候选数、符合数、拒绝数与下一步，拒绝明细不进入默认文本。
+func fillResolutionCounts(entry *report.ResolutionEntry, total, eligible int, selected bool, tool string) {
+	if total < eligible {
+		total = eligible
+	}
+	entry.CandidateCount = total
+	entry.EligibleCount = eligible
+	entry.RejectedCount = total - eligible
+	if selected {
+		if entry.RejectedCount > 0 {
+			entry.NextStep = "拒绝明细见 --verbose、doctor --deep 或 JSON"
+		}
+		return
+	}
+	hasUnapproved := false
+	hasRuntime := false
+	hasVersion := false
+	for _, r := range entry.Rejections {
+		if strings.Contains(r, "未批准") || strings.Contains(r, "未授权") {
+			hasUnapproved = true
+		}
+		if strings.Contains(r, "运行时") || strings.Contains(r, "node") {
+			hasRuntime = true
+		}
+		if strings.Contains(r, "低于项目最低") || strings.Contains(r, "不兼容") || strings.Contains(r, "不满足策略") {
+			hasVersion = true
+		}
+	}
+	switch {
+	case hasUnapproved:
+		entry.NextStep = "确认来源后在隔离环境运行 yofut trust approve-tool " + tool + " <路径>"
+	case hasRuntime:
+		entry.NextStep = "安装或批准所需运行时后重新运行"
+	case hasVersion:
+		entry.NextStep = "安装满足项目版本约束的工具或显式配置精确工具链"
+	default:
+		entry.NextStep = "检查工具安装位置或配置显式工具链路径"
+	}
 }
 
 // resolveTypeScriptTool 组合本地项目 TypeScript 候选与系统 PATH 候选，严格校验项目约束。
@@ -882,6 +945,11 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 	res := compat.Select("typescript", pol, req.Min, cands)
 	entry.Rejections = append(append([]string{}, rej...), res.Rejections...)
 	entry.Candidates = candNote
+	tsTotal := len(cands) + len(rej) + len(res.Rejections)
+	if local.Found {
+		tsTotal++
+	}
+	fillResolutionCounts(&entry, tsTotal, countEligibleCandidates(cands, req.Min, pol), res.Selected != nil, "typescript")
 	ts := runner.ToolSelection{Name: "typescript", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
 	if res.Selected == nil {
 		reason := res.Reason
@@ -892,10 +960,22 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 		ts.Reason = reason
 		ts.Rejections = entry.Rejections
 		if local.Found && !local.Usable {
-			entry.Status = "unapproved_candidate"
+			switch {
+			case strings.Contains(local.Reason, "未批准"):
+				entry.Status = "unapproved_candidate"
+			case strings.Contains(local.Reason, "node") || strings.Contains(local.Reason, "运行时"):
+				entry.Status = "runtime_missing"
+			case strings.Contains(local.Reason, "不一致"):
+				entry.Status = "version_mismatch"
+			default:
+				entry.Status = "local_invalid"
+			}
 			entry.Reason = local.Reason
 			if entry.Reason == "" {
 				entry.Reason = reason
+			}
+			if ts.Reason == "" || !strings.Contains(ts.Reason, local.Reason) {
+				ts.Reason = entry.Reason
 			}
 		} else if len(rej) > 0 || len(cands) > 0 {
 			entry.Status = "version_conflict"
@@ -1492,7 +1572,11 @@ func applyLocalLockFieldsM6(lock *config.Lock, plan *m6Plan) error {
 		if err != nil {
 			return err
 		}
-		locks = append(locks, config.LocalSourceLock{Root: src.Root, RulesDigest: rulesDigest, PresetsDigest: presetsDigest, FixturesDigest: fixturesDigest})
+		plansDigest, perr := localPlansDigest(src)
+		if perr != nil {
+			return perr
+		}
+		locks = append(locks, config.LocalSourceLock{Root: src.Root, RulesDigest: rulesDigest, PresetsDigest: presetsDigest, FixturesDigest: fixturesDigest, PlansDigest: plansDigest})
 	}
 	sort.Slice(locks, func(i, j int) bool { return locks[i].Root < locks[j].Root })
 	lock.LocalSources = locks

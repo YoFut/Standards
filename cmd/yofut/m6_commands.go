@@ -135,11 +135,31 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 				return finishEarly()
 			}
 			if diffs := config.CompareLock(lock, expected); len(diffs) > 0 {
+				planOnly := true
+				migration := false
 				for _, d := range diffs {
-					rep.AddFailure("lock", "", "", d)
+					if strings.HasPrefix(d, "[计划待迁移]") || strings.HasPrefix(d, "[计划漂移]") {
+						if strings.HasPrefix(d, "[计划待迁移]") {
+							migration = true
+						}
+						continue
+					}
+					planOnly = false
 				}
-				rep.AddFailure("lock", "", "", "锁文件与当前配置、规则或本地来源不一致，请显式运行 yofut lock --update 更新锁文件")
-				return finishEarly()
+				if planOnly && !opt.frozen && !opt.release {
+					if migration {
+						rep.Notice = joinNotice(rep.Notice, "本地分析计划尚未写入锁文件（待迁移）：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
+					} else {
+						rep.Notice = joinNotice(rep.Notice, "本地分析计划与锁不一致：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
+					}
+					rep.Degraded = append(rep.Degraded, report.Degraded{Tool: "lock", Reason: "分析计划待迁移"})
+				} else {
+					for _, d := range diffs {
+						rep.AddFailure("lock", "", "", d)
+					}
+					rep.AddFailure("lock", "", "", "锁文件与当前配置、规则或本地来源不一致，请显式运行 yofut lock --update 更新锁文件")
+					return finishEarly()
+				}
 			}
 			if opt.release && lock.Schema == config.LockSchemaVersionM6 && lock.Strategy != "exact" {
 				rep.AddFailure("lock", "", "", "发布需要精确锁（exact）或事先批准的独立精确工具清单；当前为范围锁，拒绝生成发布报告")
@@ -350,15 +370,15 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 	rep.Failures = append(rep.Failures, evidenceFailures...)
 
 	if modeType == "lint" {
-		rep.Notice = "快速静态检查报告，不具发布资格"
+		rep.Notice = joinNotice(rep.Notice, "快速静态检查报告，不具发布资格")
 	} else if !opt.release {
 		if hasStarter {
-			rep.Notice = "非发布用途：starter-go 仅为最小可运行示例，未覆盖完整 backend-go 规则"
+			rep.Notice = joinNotice(rep.Notice, "非发布用途：starter-go 仅为最小可运行示例，未覆盖完整 backend-go 规则")
 		} else {
-			rep.Notice = "非发布用途：普通 check 报告不具发布资格"
+			rep.Notice = joinNotice(rep.Notice, "非发布用途：普通 check 报告不具发布资格")
 		}
 		if hasLocal {
-			rep.Notice += "；包含本地规则（仅本项目可见）"
+			rep.Notice = joinNotice(rep.Notice, "包含本地规则（仅本项目可见）")
 		}
 	}
 	if plan.NoConfig {

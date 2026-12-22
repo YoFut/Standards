@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"sort"
 
 	standards "github.com/YoFut/Standards"
@@ -69,11 +70,16 @@ func localSourceLocks(cat *catalog.Catalog) ([]config.LocalSourceLock, error) {
 		if err != nil {
 			return nil, fmt.Errorf("计算本地夹具摘要失败（%s）: %w", src.Root, err)
 		}
+		plansDigest, perr := localPlansDigest(src)
+		if perr != nil {
+			return nil, fmt.Errorf("计算本地分析计划摘要失败（%s）: %w", src.Root, perr)
+		}
 		out = append(out, config.LocalSourceLock{
 			Root:           src.Root,
 			RulesDigest:    rulesDigest,
 			PresetsDigest:  presetsDigest,
 			FixturesDigest: fixturesDigest,
+			PlansDigest:    plansDigest,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
@@ -144,4 +150,16 @@ func probeSelectedTools(sel *catalog.Selection) ([]config.ToolLock, map[string]c
 		config.PlatformKey(): {Tools: platformTools},
 	}
 	return tools, platforms, goTool, nil
+}
+
+// localPlansDigest 计算本地来源 plans/*.json 的稳定摘要；无计划时返回空以兼容旧锁。
+func localPlansDigest(src catalog.Source) (string, error) {
+	paths, err := fs.Glob(src.FS, "plans/*.json")
+	if err != nil {
+		return "", err
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	return config.DigestFS(src.FS, "plans")
 }

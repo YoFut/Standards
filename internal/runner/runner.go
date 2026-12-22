@@ -11,6 +11,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -423,7 +424,7 @@ func Run(ctx context.Context, opt Options) Result {
 		taggedCaps := tagCapabilities(out.Capabilities, opt)
 		res.Capabilities = append(res.Capabilities, taggedCaps...)
 		for _, c := range taggedCaps {
-			emit(progress.Event{Kind: progress.KindCapability, Project: opt.Project, Target: opt.Target, Tool: c.Tool, Optional: c.Optional, State: capabilityState(c), Message: c.Reason})
+			emit(progress.Event{Kind: progress.KindCapability, Project: opt.Project, Target: opt.Target, Engine: c.Tool, Capability: c.Name, Tool: c.Tool, Optional: c.Optional, State: capabilityState(c), Message: c.Reason})
 		}
 		res.Resolution = append(res.Resolution, tagResolution(out.Resolution, opt)...)
 		for _, t := range out.Tools {
@@ -510,41 +511,63 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
-	// facts-v1 受限解释器：按规则单独执行并按证据完整性分类覆盖状态。
-	for _, pr := range factsRules {
-		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: 1})
+	// facts-v1/计划规则：每目标一次进度组与一次源码摘要，共享解析缓存与证据加载。
+	if len(factsRules) > 0 {
+		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: len(factsRules)})
 		start := time.Now()
 		wsRoot := opt.WorkspaceRoot
 		if wsRoot == "" {
 			wsRoot = opt.Root
 		}
-		out := runFactsRule(opt, pr, matched, wsRoot)
-		taggedFailures := tagFailures(out.Failures, opt)
-		res.Failures = append(res.Failures, taggedFailures...)
-		for _, f := range taggedFailures {
-			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, RuleID: f.Rule, ReasonCode: f.ReasonCode, Message: f.Message, Severity: "error"})
-		}
-		dCount := 0
-		for _, rd := range out.Diags {
-			key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
-			if seenDiag[key] {
-				continue
+		shared := newFactsShared(opt, matched, wsRoot)
+		failGroups := map[string][]report.Failure{}
+		var failOrder []string
+		dCount, fCount := 0, 0
+		for _, pr := range factsRules {
+			out := runFactsRulePrepared(opt, pr, matched, shared)
+			taggedFailures := tagFailures(out.Failures, opt)
+			res.Failures = append(res.Failures, taggedFailures...)
+			fCount += len(taggedFailures)
+			for _, f := range taggedFailures {
+				code := f.ReasonCode
+				if code == "" {
+					code = f.Kind
+				}
+				if _, ok := failGroups[code]; !ok {
+					failOrder = append(failOrder, code)
+				}
+				failGroups[code] = append(failGroups[code], f)
 			}
-			seenDiag[key] = true
-			d := report.Diagnostic{
-				ID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol,
-				Message: pr.Rule.Title, Remedy: pr.Rule.Remedy, Engine: pr.Rule.Engine, Project: opt.Project, Target: opt.Target,
+			for _, rd := range out.Diags {
+				key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
+				if seenDiag[key] {
+					continue
+				}
+				seenDiag[key] = true
+				d := report.Diagnostic{
+					ID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol,
+					Message: pr.Rule.Title, Remedy: pr.Rule.Remedy, Engine: pr.Rule.Engine, Project: opt.Project, Target: opt.Target,
+				}
+				res.Diagnostics = append(res.Diagnostics, d)
+				dCount++
+				emit(progress.Event{Kind: progress.KindDiagnostic, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, RuleID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol, Message: pr.Rule.Title})
 			}
-			res.Diagnostics = append(res.Diagnostics, d)
-			dCount++
-			emit(progress.Event{Kind: progress.KindDiagnostic, Project: opt.Project, Target: opt.Target, Engine: pr.Rule.Engine, RuleID: rd.RuleID, Severity: pr.Severity, Path: rd.Path, Line: rd.Line, Column: rd.Column, Symbol: rd.Symbol, Message: pr.Rule.Title})
+			addCoverage(out.Coverage)
+			if out.Evidence.Kind != "" {
+				res.Evidence = append(res.Evidence, tagEvidence([]report.Evidence{out.Evidence}, opt)...)
+			}
+			res.Executions = append(res.Executions, out.Executions...)
 		}
-		addCoverage(out.Coverage)
-		if out.Evidence.Kind != "" {
-			res.Evidence = append(res.Evidence, tagEvidence([]report.Evidence{out.Evidence}, opt)...)
+		// 失败事件按原因码合并，避免逐规则进度风暴。
+		for _, code := range failOrder {
+			group := failGroups[code]
+			msg := group[0].Message
+			if len(group) > 1 {
+				msg = fmt.Sprintf("%d 条规则存在 %s 故障: %s", len(group), code, group[0].Message)
+			}
+			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, ReasonCode: code, Message: msg, Severity: "error", Failures: len(group)})
 		}
-		res.Executions = append(res.Executions, out.Executions...)
-		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: 1, Diagnostics: dCount, Failures: len(out.Failures), Duration: time.Since(start)})
+		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: "facts.v1", Files: len(matched), Rules: len(factsRules), Diagnostics: dCount, Failures: fCount, Duration: time.Since(start)})
 	}
 
 	// YF-BASE-003：必需检查未执行/无匹配/工具异常却声称通过的元规则。

@@ -35,6 +35,8 @@ type LocalSourceLock struct {
 	RulesDigest    string `json:"rulesDigest"`
 	PresetsDigest  string `json:"presetsDigest"`
 	FixturesDigest string `json:"fixturesDigest"`
+	// PlansDigest 覆盖 plans/<ID>.json 的规范化相对路径与内容；无计划时省略以兼容旧锁。
+	PlansDigest string `json:"plansDigest,omitempty"`
 }
 
 // LockSchemaVersionM6 表示 M6 范围/精确策略锁结构版本。
@@ -211,6 +213,9 @@ func (l *Lock) Validate() error {
 				return fmt.Errorf("%s: localSources[%d].%s 不是合法的 sha256 摘要", LockFileName, i, name)
 			}
 		}
+		if src.PlansDigest != "" && !digestPattern.MatchString(src.PlansDigest) {
+			return fmt.Errorf("%s: localSources[%d].plansDigest 不是合法的 sha256 摘要", LockFileName, i)
+		}
 	}
 	if l.AdaptersDigest != "" && !digestPattern.MatchString(l.AdaptersDigest) {
 		return fmt.Errorf("%s: 字段 adaptersDigest 不是合法的 sha256 摘要", LockFileName)
@@ -344,6 +349,13 @@ func CompareLock(lock, want *Lock) []string {
 			}
 			if lv.FixturesDigest != wv.FixturesDigest {
 				diffs = append(diffs, fmt.Sprintf("本地规则来源 %s 的夹具摘要漂移: 锁文件 %s，当前 %s", root, lv.FixturesDigest, wv.FixturesDigest))
+			}
+			if lv.PlansDigest != wv.PlansDigest {
+				if lv.PlansDigest == "" && wv.PlansDigest != "" {
+					diffs = append(diffs, fmt.Sprintf("[计划待迁移] 本地规则来源 %s 未记录分析计划摘要: 锁文件缺少 plansDigest，当前 %s", root, wv.PlansDigest))
+				} else {
+					diffs = append(diffs, fmt.Sprintf("[计划漂移] 本地规则来源 %s 的分析计划摘要不一致: 锁文件 %q，当前 %q", root, lv.PlansDigest, wv.PlansDigest))
+				}
 			}
 		}
 	}

@@ -118,6 +118,11 @@ type ResolutionEntry struct {
 	Reason      string   `json:"reason,omitempty"`
 	Rejections  []string `json:"rejections,omitempty"`
 	Candidates  []string `json:"candidates,omitempty"`
+	// M6.2 候选汇总：默认只展示最佳候选、符合条件数与拒绝数，拒绝明细仅在 verbose/doctor/JSON 展开。
+	CandidateCount int    `json:"candidateCount,omitempty"`
+	EligibleCount  int    `json:"eligibleCount,omitempty"`
+	RejectedCount  int    `json:"rejectedCount,omitempty"`
+	NextStep       string `json:"nextStep,omitempty"`
 }
 
 // Capability 表示目标所需能力的探测结果。
