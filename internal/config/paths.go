@@ -214,3 +214,35 @@ func isDir(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && st.IsDir()
 }
+
+// SafeSingleFile 校验单文件目标位于项目根内且为普通文件，返回相对根路径。
+func SafeSingleFile(root, target string) (string, error) {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("解析项目根失败: %w", err)
+	}
+	rootAbs = filepath.Clean(rootAbs)
+	p := target
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(rootAbs, p)
+	}
+	p = filepath.Clean(p)
+	if !withinRoot(rootAbs, p) {
+		return "", fmt.Errorf("单文件目标 %q 越出项目根", target)
+	}
+	info, err := os.Lstat(p)
+	if err != nil {
+		return "", fmt.Errorf("单文件目标 %q 不存在或不可读: %w", target, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("单文件目标 %q 不允许符号链接", target)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("单文件目标 %q 不是普通文件", target)
+	}
+	rel, err := filepath.Rel(rootAbs, p)
+	if err != nil {
+		return "", fmt.Errorf("计算单文件相对路径失败: %w", err)
+	}
+	return filepath.ToSlash(rel), nil
+}

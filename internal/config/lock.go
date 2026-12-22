@@ -37,18 +37,45 @@ type LocalSourceLock struct {
 	FixturesDigest string `json:"fixturesDigest"`
 }
 
+// LockSchemaVersionM6 表示 M6 范围/精确策略锁结构版本。
+const LockSchemaVersionM6 = 2
+
+// TargetLock 记录单个工程目标的配置与策略摘要。
+type TargetLock struct {
+	Name         string            `json:"name"`
+	Root         string            `json:"root"`
+	Kind         string            `json:"kind"`
+	Presets      []string          `json:"presets"`
+	Include      []string          `json:"include"`
+	Exclude      []string          `json:"exclude"`
+	Toolchain    map[string]string `json:"toolchain,omitempty"`
+	PolicyDigest string            `json:"policyDigest"`
+}
+
+// ToolPolicyLock 记录单个工具按范围规范化后的策略摘要。
+type ToolPolicyLock struct {
+	Tool      string `json:"tool"`
+	Policy    string `json:"policy"`
+	Digest    string `json:"digest"`
+	Mandatory bool   `json:"mandatory,omitempty"`
+}
+
 // Lock 表示 .yofut.lock 的完整内容。
 type Lock struct {
-	Schema         int                     `json:"schema"`
-	CLIVersion     string                  `json:"cliVersion"`
-	RulesVersion   string                  `json:"rulesVersion"`
-	RulesDigest    string                  `json:"rulesDigest"`
-	PresetsDigest  string                  `json:"presetsDigest"`
-	ConfigDigest   string                  `json:"configDigest"`
-	Tools          []ToolLock              `json:"tools"`
-	Platforms      map[string]PlatformLock `json:"platforms"`
-	LocalSources   []LocalSourceLock       `json:"localSources,omitempty"`
-	AdaptersDigest string                  `json:"adaptersDigest,omitempty"`
+	Schema             int                     `json:"schema"`
+	CLIVersion         string                  `json:"cliVersion"`
+	RulesVersion       string                  `json:"rulesVersion"`
+	RulesDigest        string                  `json:"rulesDigest"`
+	PresetsDigest      string                  `json:"presetsDigest"`
+	ConfigDigest       string                  `json:"configDigest"`
+	Strategy           string                  `json:"strategy,omitempty"`
+	Targets            []TargetLock            `json:"targets,omitempty"`
+	ToolPolicies       []ToolPolicyLock        `json:"toolPolicies,omitempty"`
+	CapabilitiesDigest string                  `json:"capabilitiesDigest,omitempty"`
+	Tools              []ToolLock              `json:"tools"`
+	Platforms          map[string]PlatformLock `json:"platforms"`
+	LocalSources       []LocalSourceLock       `json:"localSources,omitempty"`
+	AdaptersDigest     string                  `json:"adaptersDigest,omitempty"`
 }
 
 // PlatformKey 返回当前运行平台键，如 windows/amd64。
@@ -125,8 +152,11 @@ func ensureJSONEOF(dec *json.Decoder) error {
 
 // Validate 校验锁文件字段完整性与摘要格式。
 func (l *Lock) Validate() error {
+	if l.Schema == LockSchemaVersionM6 {
+		return validateLockV2(l)
+	}
 	if l.Schema != SchemaVersion {
-		return fmt.Errorf("%s: 字段 schema 值 %d 不受支持，应为 %d", LockFileName, l.Schema, SchemaVersion)
+		return fmt.Errorf("%s: 字段 schema 值 %d 不受支持，应为 %d 或 %d", LockFileName, l.Schema, SchemaVersion, LockSchemaVersionM6)
 	}
 	if strings.TrimSpace(l.CLIVersion) == "" {
 		return fmt.Errorf("%s: 字段 cliVersion 不能为空", LockFileName)
@@ -222,6 +252,9 @@ func LockFileDigest(data []byte) string {
 //
 // 返回：漂移说明列表，空切片表示一致。
 func CompareLock(lock, want *Lock) []string {
+	if lock.Schema == LockSchemaVersionM6 || want.Schema == LockSchemaVersionM6 {
+		return compareLockV2(lock, want)
+	}
 	var diffs []string
 	if lock.RulesDigest != want.RulesDigest {
 		diffs = append(diffs, fmt.Sprintf("规则目录摘要漂移: 锁文件 %s，当前 %s", lock.RulesDigest, want.RulesDigest))
