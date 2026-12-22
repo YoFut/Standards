@@ -1,0 +1,648 @@
+// Package console 实现文本模式终端渲染：颜色、串行流式进度与诊断分类分组。
+//
+// 文件类型：终端渲染与进度观察者
+//
+// 用法：
+//
+//	r := console.New(stdout, stderr, console.Options{Color: "auto", Progress: "auto"})
+//	r.OnEvent(ev)
+//	r.RenderReport(rep)
+//	r.Close()
+package console
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/YoFut/Standards/internal/progress"
+	"github.com/YoFut/Standards/internal/report"
+)
+
+// Options 表示终端渲染配置。
+type Options struct {
+	Color     string // auto|always|never
+	Progress  string // auto|tty|plain|none
+	GroupBy   string // rule|file|kind
+	MaxIssues int
+	Verbose   bool
+	Quiet     bool
+}
+
+// Palette 输出 ANSI 颜色；未启用时直接返回原文。
+type Palette struct {
+	enabled bool
+}
+
+// NewPalette 按显式开关构造调色板，供 check 之外命令的文本输出复用。
+func NewPalette(enabled bool) Palette {
+	return Palette{enabled: enabled}
+}
+
+func (p Palette) wrap(code, s string) string {
+	if !p.enabled || s == "" {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func (p Palette) Red(s string) string     { return p.wrap("31", s) }
+func (p Palette) Yellow(s string) string  { return p.wrap("33", s) }
+func (p Palette) Green(s string) string   { return p.wrap("32", s) }
+func (p Palette) Cyan(s string) string    { return p.wrap("36", s) }
+func (p Palette) Magenta(s string) string { return p.wrap("35", s) }
+func (p Palette) Dim(s string) string     { return p.wrap("2", s) }
+func (p Palette) Bold(s string) string    { return p.wrap("1", s) }
+func (p Palette) Severity(sev, s string) string {
+	switch sev {
+	case "forbid", "error", "failure", "failed":
+		return p.Red(s)
+	case "warn", "warning":
+		return p.Yellow(s)
+	case "passed", "ok", "findings":
+		return p.Green(s)
+	default:
+		return p.Cyan(s)
+	}
+}
+
+// IsTTY 判断 writer 是否连接到字符终端。
+func IsTTY(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok || f == nil {
+		return false
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return st.Mode()&os.ModeCharDevice != 0
+}
+
+// ResolveColor 根据模式与环境解析是否启用颜色。
+func ResolveColor(mode string, w io.Writer) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "always":
+		return true
+	case "never":
+		return false
+	case "", "auto":
+		if os.Getenv("NO_COLOR") != "" {
+			return false
+		}
+		if os.Getenv("FORCE_COLOR") != "" {
+			return true
+		}
+		if strings.EqualFold(os.Getenv("TERM"), "dumb") || os.Getenv("CI") != "" {
+			return false
+		}
+		return IsTTY(w)
+	default:
+		return false
+	}
+}
+
+// ResolveProgress 解析进度模式；auto 在 TTY 且非 CI 时使用 TTY 动态进度，否则 plain。
+func ResolveProgress(mode string, errOut io.Writer) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "none":
+		return "none"
+	case "plain":
+		return "plain"
+	case "tty":
+		if IsTTY(errOut) {
+			return "tty"
+		}
+		return "plain"
+	case "", "auto":
+		if os.Getenv("CI") != "" {
+			return "plain"
+		}
+		if IsTTY(errOut) {
+			return "tty"
+		}
+		return "plain"
+	default:
+		return "plain"
+	}
+}
+
+// Renderer 实现 progress.Observer 并负责文本报告渲染。
+type Renderer struct {
+	out        io.Writer
+	errOut     io.Writer
+	opts       Options
+	progress   string
+	palOut     Palette
+	palErr     Palette
+	mu         sync.Mutex
+	active     string
+	activeKind string
+	spinnerIdx int
+	ticker     *time.Ticker
+	stopCh     chan struct{}
+	closed     bool
+	liveErrors int
+	liveWarns  int
+}
+
+// New 创建渲染器并解析颜色/进度模式。
+func New(out, errOut io.Writer, opts Options) *Renderer {
+	if out == nil {
+		out = io.Discard
+	}
+	if errOut == nil {
+		errOut = io.Discard
+	}
+	if opts.GroupBy == "" {
+		opts.GroupBy = "rule"
+	}
+	r := &Renderer{
+		out:      out,
+		errOut:   errOut,
+		opts:     opts,
+		progress: ResolveProgress(opts.Progress, errOut),
+		palOut:   Palette{enabled: ResolveColor(opts.Color, out)},
+		palErr:   Palette{enabled: ResolveColor(opts.Color, errOut)},
+		stopCh:   make(chan struct{}),
+	}
+	if r.progress == "tty" && !opts.Quiet {
+		r.ticker = time.NewTicker(100 * time.Millisecond)
+		go func() {
+			for {
+				select {
+				case <-r.stopCh:
+					return
+				case <-r.ticker.C:
+					r.mu.Lock()
+					if r.active != "" {
+						r.spinnerIdx++
+						r.drawActiveLocked()
+					}
+					r.mu.Unlock()
+				}
+			}
+		}()
+	}
+	return r
+}
+
+// Close 停止动态进度刷新并清理当前行。
+func (r *Renderer) Close() {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	r.closed = true
+	if r.active != "" {
+		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+		r.active = ""
+	}
+	r.mu.Unlock()
+	close(r.stopCh)
+	if r.ticker != nil {
+		r.ticker.Stop()
+	}
+}
+
+var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+
+func (r *Renderer) drawActiveLocked() {
+	if r.progress != "tty" || r.active == "" {
+		return
+	}
+	frame := spinnerFrames[r.spinnerIdx%len(spinnerFrames)]
+	_, _ = fmt.Fprintf(r.errOut, "\r\x1b[2K%s %s", r.palErr.Cyan(frame), r.active)
+}
+
+func (r *Renderer) writeLineLocked(text string) {
+	if r.progress == "tty" && r.active != "" {
+		// 清除活动行、输出完成/故障行、再重绘活动行。
+		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+		fmt.Fprintln(r.errOut, text)
+		r.drawActiveLocked()
+		return
+	}
+	fmt.Fprintln(r.errOut, text)
+}
+
+func formatDuration(d time.Duration) string {
+	if d <= 0 {
+		return "0ms"
+	}
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.1fs", d.Seconds())
+}
+
+// OnEvent 消费执行事件；JSON 模式由上层不安装渲染器，确保 stdout 纯净。
+func (r *Renderer) OnEvent(ev progress.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	quiet := r.opts.Quiet
+	if quiet {
+		if ev.Kind == progress.KindFailure {
+			r.writeFailureLocked(ev)
+		}
+		return
+	}
+	if r.progress == "none" {
+		return
+	}
+	switch ev.Kind {
+	case progress.KindPlan:
+		if r.progress == "tty" {
+			r.active = r.palErr.Bold(ev.Message)
+			r.drawActiveLocked()
+		} else {
+			fmt.Fprintln(r.errOut, r.palErr.Bold("▶ "+ev.Message))
+		}
+	case progress.KindTargetStart:
+		text := fmt.Sprintf("%s (%s, %d files, %d rules)", ev.Target, ev.KindName, ev.Files, ev.Rules)
+		if r.progress == "tty" {
+			r.active = r.palErr.Cyan("target ") + text
+			r.drawActiveLocked()
+		} else {
+			fmt.Fprintln(r.errOut, r.palErr.Cyan("▶ "+text))
+		}
+	case progress.KindEngineStart:
+		text := fmt.Sprintf("%s [%s] (%d rules)", ev.Target, ev.Engine, ev.Rules)
+		if r.progress == "tty" {
+			r.active = r.palErr.Cyan("engine ") + text
+			r.drawActiveLocked()
+		} else {
+			fmt.Fprintln(r.errOut, "  "+r.palErr.Cyan("▶ "+text))
+		}
+	case progress.KindEngineEnd:
+		ok := ev.Failures == 0
+		icon := "✔"
+		if !ok {
+			icon = "✖"
+		}
+		line := fmt.Sprintf("%s [%s] %s · %d diagnostics · %d failures", ev.Target, ev.Engine, formatDuration(ev.Duration), ev.Diagnostics, ev.Failures)
+		if r.progress == "tty" {
+			_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+			r.active = ""
+		}
+		if ok {
+			r.writeCompletedLocked("  " + r.palErr.Green(icon+" "+line))
+		} else {
+			r.writeCompletedLocked("  " + r.palErr.Red(icon+" "+line))
+		}
+	case progress.KindTargetEnd:
+		ok := ev.Failures == 0 && ev.Errors == 0 && ev.Forbids == 0
+		icon := "✔"
+		if !ok {
+			icon = "✖"
+		}
+		line := fmt.Sprintf("%s (%s) · %s · forbid=%d error=%d warn=%d failures=%d", ev.Target, ev.KindName, formatDuration(ev.Duration), ev.Forbids, ev.Errors, ev.Warns, ev.Failures)
+		if r.progress == "tty" {
+			_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+			r.active = ""
+		}
+		if ok {
+			r.writeCompletedLocked(r.palErr.Green(icon + " " + line))
+		} else {
+			r.writeCompletedLocked(r.palErr.Red(icon + " " + line))
+		}
+	case progress.KindDiagnostic:
+		if ev.Severity == "warn" {
+			r.liveWarns++
+		} else if ev.Severity == "forbid" || ev.Severity == "error" {
+			r.liveErrors++
+		}
+		if r.opts.Verbose {
+			line := diagnosticLine(r.palErr, ev.Path, ev.Line, ev.Column, ev.Severity, ev.RuleID, ev.Symbol, ev.Message)
+			r.writeLineLocked("  " + line)
+		}
+	case progress.KindFailure:
+		r.writeFailureLocked(ev)
+	case progress.KindCapability:
+		if ev.State == "available" {
+			return
+		}
+		line := fmt.Sprintf("⚠ %s: %s", ev.Tool, ev.Message)
+		if ev.Optional {
+			line = r.palErr.Yellow(line + "（可选增强）")
+		} else {
+			line = r.palErr.Red(line + "（强制能力缺失）")
+		}
+		r.writeLineLocked(line)
+	case progress.KindNotice:
+		if ev.Message != "" {
+			r.writeLineLocked(r.palErr.Dim(ev.Message))
+		}
+	}
+}
+
+func (r *Renderer) writeCompletedLocked(line string) {
+	if r.progress == "tty" && r.active != "" {
+		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+		fmt.Fprintln(r.errOut, line)
+		r.drawActiveLocked()
+		return
+	}
+	fmt.Fprintln(r.errOut, line)
+}
+
+func (r *Renderer) writeFailureLocked(ev progress.Event) {
+	icon := r.palErr.Red("✖")
+	code := ev.ReasonCode
+	if code == "" {
+		code = "failure"
+	}
+	loc := ""
+	if ev.Target != "" {
+		loc = ev.Target + ": "
+	}
+	if ev.Path != "" {
+		loc += ev.Path + " "
+	}
+	line := fmt.Sprintf("%s [%s] %s%s", icon, code, loc, ev.Message)
+	if r.progress == "tty" && r.active != "" {
+		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
+		fmt.Fprintln(r.errOut, line)
+		r.drawActiveLocked()
+		return
+	}
+	fmt.Fprintln(r.errOut, line)
+}
+
+func diagnosticLine(p Palette, path string, line, col int, severity, ruleID, symbol, message string) string {
+	loc := path
+	if line > 0 {
+		loc = fmt.Sprintf("%s:%d:%d", path, line, col)
+	}
+	sev := p.Severity(severity, "["+strings.ToUpper(severity)+"]")
+	rule := p.Cyan(ruleID)
+	sym := ""
+	if symbol != "" {
+		sym = " " + p.Magenta(symbol)
+	}
+	return fmt.Sprintf("%s %s %s%s %s", p.Cyan(loc), sev, rule, sym, message)
+}
+
+// RenderReport 将最终报告渲染为分组、可着色的文本。
+func (r *Renderer) RenderReport(rep *report.Report) string {
+	var b strings.Builder
+	p := r.palOut
+	mode := rep.Mode
+	if mode == "" {
+		mode = "check"
+	}
+	b.WriteString(p.Bold(fmt.Sprintf("yofut %s", mode)))
+	if rep.AnalysisMode != "" {
+		b.WriteString(" · " + p.Cyan("mode="+rep.AnalysisMode))
+	}
+	b.WriteString(fmt.Sprintf(" · exit=%d\n", rep.ExitCode))
+	if rep.Notice != "" {
+		b.WriteString(p.Dim("说明: " + rep.Notice))
+		b.WriteString("\n")
+	}
+	// 计数摘要。
+	b.WriteString(fmt.Sprintf("%s %d · %s %d · %s %d · %s %d\n",
+		p.Red("forbid"), rep.Summary.Forbid,
+		p.Red("error"), rep.Summary.Error,
+		p.Yellow("warn"), rep.Summary.Warn,
+		p.Red("failures"), rep.Summary.Failures))
+	if rep.LockDigest != "" {
+		b.WriteString(p.Dim("锁摘要: "+rep.LockDigest) + "\n")
+	}
+	if len(rep.Tools) > 0 && !r.opts.Quiet {
+		names := make([]string, 0, len(rep.Tools))
+		for _, t := range rep.Tools {
+			names = append(names, t.Name+" "+t.Version)
+		}
+		b.WriteString(p.Dim("工具: "+strings.Join(names, "；")) + "\n")
+	}
+	if len(rep.Targets) > 0 && !r.opts.Quiet {
+		parts := make([]string, 0, len(rep.Targets))
+		for _, t := range rep.Targets {
+			parts = append(parts, fmt.Sprintf("%s(%s, %s, %d files)", t.Name, t.Project, t.Kind, t.Files))
+		}
+		b.WriteString(p.Dim("目标: "+strings.Join(parts, "；")) + "\n")
+	}
+
+	// 执行故障优先输出并归类。
+	if len(rep.Failures) > 0 {
+		b.WriteString("\n" + p.Red(p.Bold(fmt.Sprintf("故障 (%d)", len(rep.Failures)))) + "\n")
+		byCode := map[string][]report.Failure{}
+		for _, f := range rep.Failures {
+			code := f.ReasonCode
+			if code == "" {
+				code = f.Kind
+			}
+			byCode[code] = append(byCode[code], f)
+		}
+		codes := make([]string, 0, len(byCode))
+		for c := range byCode {
+			codes = append(codes, c)
+		}
+		sort.Strings(codes)
+		for _, code := range codes {
+			list := byCode[code]
+			b.WriteString("  " + p.Red(fmt.Sprintf("[%s] × %d", code, len(list))) + "\n")
+			for _, f := range list {
+				loc := ""
+				if f.Target != "" {
+					loc = f.Target + ": "
+				}
+				if f.Path != "" {
+					loc += f.Path + " "
+				}
+				if f.Rule != "" {
+					loc += "(" + f.Rule + ") "
+				}
+				b.WriteString("    " + p.Red("✖") + " " + loc + f.Message + "\n")
+			}
+		}
+	}
+
+	// 错误/阻断诊断与警告分类分组输出。
+	hard, warns := splitDiagnostics(rep.Diagnostics)
+	displayed := 0
+	limit := r.opts.MaxIssues
+	if r.opts.Verbose {
+		limit = 0
+	}
+	renderSection := func(title, sevKey string, list []report.Diagnostic) {
+		if len(list) == 0 {
+			return
+		}
+		header := p.Red(p.Bold(title))
+		if sevKey == "warn" {
+			header = p.Yellow(p.Bold(title))
+		}
+		b.WriteString("\n" + header + "\n")
+		groups := groupDiagnostics(list, r.opts.GroupBy)
+		for _, g := range groups {
+			b.WriteString("  " + p.Severity(g.severity, fmt.Sprintf("%s × %d", g.label, len(g.items))) + "\n")
+			for _, d := range g.items {
+				if limit > 0 && displayed >= limit {
+					continue
+				}
+				displayed++
+				b.WriteString("    " + diagnosticLine(p, d.Path, d.Line, d.Column, d.Severity, d.ID, d.Symbol, d.Message) + "\n")
+				if d.Remedy != "" {
+					b.WriteString("      " + p.Dim("修复: "+d.Remedy) + "\n")
+				}
+			}
+		}
+	}
+	renderSection(fmt.Sprintf("错误与阻断 (%d)", len(hard)), "hard", hard)
+	if !r.opts.Quiet {
+		renderSection(fmt.Sprintf("警告 (%d)", len(warns)), "warn", warns)
+	}
+	if limit > 0 && displayed < len(hard)+len(warns) {
+		b.WriteString(p.Dim(fmt.Sprintf("... 其余 %d 条诊断已省略（使用 --verbose 或 --max-issues 0 查看全部）\n", len(hard)+len(warns)-displayed)))
+	}
+
+	// 能力与覆盖概要。
+	var missingCaps []string
+	for _, c := range rep.Capabilities {
+		if c.Available {
+			continue
+		}
+		tag := "可选"
+		if !c.Optional {
+			tag = "强制"
+		}
+		line := fmt.Sprintf("%s(%s): %s", c.Tool, tag, c.Reason)
+		if c.Target != "" {
+			line = c.Target + " " + line
+		}
+		missingCaps = append(missingCaps, line)
+	}
+	if len(missingCaps) > 0 && !r.opts.Quiet {
+		b.WriteString("\n" + p.Yellow("能力提示") + "\n")
+		for _, m := range missingCaps {
+			b.WriteString("  " + p.Yellow("⚠") + " " + m + "\n")
+		}
+	}
+	if len(rep.Coverage) > 0 && !r.opts.Quiet {
+		counts := map[string]int{}
+		var nonPassed []string
+		for _, c := range rep.Coverage {
+			counts[c.State]++
+			if c.State != "passed" && c.State != "findings" {
+				label := c.ID
+				if c.Target != "" {
+					label = c.Target + ":" + c.ID
+				}
+				reason := c.Reason
+				if reason != "" {
+					label += " (" + reason + ")"
+				}
+				nonPassed = append(nonPassed, label)
+			}
+		}
+		order := []string{"passed", "findings", "failed", "unsupported", "skipped", "not_applicable"}
+		var parts []string
+		for _, st := range order {
+			if n := counts[st]; n > 0 {
+				parts = append(parts, fmt.Sprintf("%s=%d", st, n))
+			}
+		}
+		b.WriteString("\n" + p.Bold("规则覆盖") + " · " + strings.Join(parts, " · ") + "\n")
+		if len(nonPassed) > 0 {
+			sort.Strings(nonPassed)
+			b.WriteString("  " + p.Dim(strings.Join(nonPassed, "；")) + "\n")
+		}
+	}
+	if len(rep.Skipped) > 0 && !r.opts.Quiet {
+		b.WriteString(p.Yellow("跳过项") + "\n")
+		for _, s := range rep.Skipped {
+			b.WriteString("  " + s.ID + ": " + s.Reason + "\n")
+		}
+	}
+	b.WriteString(fmt.Sprintf("例外命中: %d，基线命中: %d\n", rep.Exceptions.Hits, rep.Baseline.Hits))
+	return b.String()
+}
+
+func splitDiagnostics(list []report.Diagnostic) (hard, warns []report.Diagnostic) {
+	for _, d := range list {
+		if d.Severity == "warn" {
+			warns = append(warns, d)
+		} else {
+			hard = append(hard, d)
+		}
+	}
+	return hard, warns
+}
+
+type diagGroup struct {
+	key      string
+	label    string
+	severity string
+	items    []report.Diagnostic
+}
+
+func groupDiagnostics(list []report.Diagnostic, groupBy string) []diagGroup {
+	byKey := map[string]*diagGroup{}
+	rank := map[string]int{"forbid": 0, "error": 1, "warn": 2}
+	for _, d := range list {
+		var key, label, sev string
+		switch groupBy {
+		case "file":
+			key = d.Path
+			label = d.Path
+			sev = "error"
+			if d.Severity == "warn" {
+				sev = "warn"
+			}
+		case "kind":
+			key = d.Severity
+			label = d.Severity
+			sev = d.Severity
+		default:
+			key = d.Severity + "|" + d.ID
+			label = d.ID
+			sev = d.Severity
+		}
+		g, ok := byKey[key]
+		if !ok {
+			g = &diagGroup{key: key, label: label, severity: sev}
+			byKey[key] = g
+		}
+		g.items = append(g.items, d)
+		if rank[d.Severity] < rank[g.severity] {
+			g.severity = d.Severity
+		}
+	}
+	groups := make([]diagGroup, 0, len(byKey))
+	for _, g := range byKey {
+		sort.SliceStable(g.items, func(i, j int) bool {
+			a, b := g.items[i], g.items[j]
+			if a.Path != b.Path {
+				return a.Path < b.Path
+			}
+			if a.Line != b.Line {
+				return a.Line < b.Line
+			}
+			if a.Column != b.Column {
+				return a.Column < b.Column
+			}
+			return a.ID < b.ID
+		})
+		groups = append(groups, *g)
+	}
+	sort.SliceStable(groups, func(i, j int) bool {
+		if groups[i].severity != groups[j].severity {
+			return rank[groups[i].severity] < rank[groups[j].severity]
+		}
+		if groups[i].label != groups[j].label {
+			return groups[i].label < groups[j].label
+		}
+		return groups[i].key < groups[j].key
+	})
+	return groups
+}
