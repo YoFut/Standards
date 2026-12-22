@@ -275,11 +275,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 	}
 	for _, iss := range outcome.Issues {
 		addCode(iss.Code)
-		if iss.Case != "" && strings.Contains(iss.Message, "场景 "+iss.Case) {
-			addIssue(iss.Code + ": " + iss.Message)
-		} else {
-			addIssue(iss.Code + ": " + iss.Message)
-		}
+		addIssue(iss.Message)
 	}
 	for _, iss := range eval.Issues {
 		if strings.HasPrefix(iss, "缺少必需场景") && !outcome.Complete {

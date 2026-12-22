@@ -277,6 +277,9 @@ func Execute(p *Plan, ctx Context) Outcome {
 	for _, c := range ctx.Spec.Cases {
 		if _, ok := out.FailedCases[c]; ok {
 			out.Complete = false
+			if !out.Cases[c] {
+				continue
+			}
 		}
 		if !out.Cases[c] {
 			out.Complete = false
@@ -326,6 +329,10 @@ func execEvidenceStep(step Step, ctx Context, out *Outcome, push func(code, case
 			untrustedCode = "evidence_missing"
 			untrustedMsg = iss
 		case code == "collector_unapproved", code == "evidence_expired", code == "evidence_invalid":
+			untrusted = true
+			untrustedCode = code
+			untrustedMsg = iss
+		case code == "evidence_corrupt" && (strings.Contains(iss, "JSON 解析失败") || strings.Contains(iss, "JSON 含尾随") || strings.Contains(iss, "顶层必须")):
 			untrusted = true
 			untrustedCode = code
 			untrustedMsg = iss

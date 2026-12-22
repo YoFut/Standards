@@ -561,9 +561,10 @@ func Run(ctx context.Context, opt Options) Result {
 		// 失败事件按原因码合并，避免逐规则进度风暴。
 		for _, code := range failOrder {
 			group := failGroups[code]
-			msg := group[0].Message
+			firstMsg := strings.TrimPrefix(group[0].Message, "["+code+"] ")
+			msg := firstMsg
 			if len(group) > 1 {
-				msg = fmt.Sprintf("%d 条规则存在 %s 故障: %s", len(group), code, group[0].Message)
+				msg = fmt.Sprintf("%d 条规则失败: %s", len(group), firstMsg)
 			}
 			emit(progress.Event{Kind: progress.KindFailure, Project: opt.Project, Target: opt.Target, ReasonCode: code, Message: msg, Severity: "error", Failures: len(group)})
 		}

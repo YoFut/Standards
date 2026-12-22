@@ -286,7 +286,7 @@ func Select(tool string, policy Policy, projectMin *Version, candidates []Candid
 		}
 		seen[key] = true
 		if !c.Approved {
-			res.Rejections = append(res.Rejections, fmt.Sprintf("%s %s@%s 不可信或未批准", c.Source, c.Path, c.Version.String()))
+			res.Rejections = append(res.Rejections, fmt.Sprintf("%s %s@%s 不可信或未授权（未批准）", c.Source, c.Path, c.Version.String()))
 			continue
 		}
 		if c.PreRewind {
