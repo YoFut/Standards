@@ -547,7 +547,7 @@ func collectCRustMatches(f *SourceFile, patterns []string, excludeKinds map[stri
 		if kind != "" && excludeKinds[kind] {
 			return
 		}
-		key := fmt.Sprintf("%d|%d|%s|%s", line, col, sym, kind)
+		key := fmt.Sprintf("%d|%d|%s|%s", line, col, strings.ReplaceAll(sym, "::", "."), kind)
 		if seen[key] {
 			return
 		}
@@ -559,8 +559,8 @@ func collectCRustMatches(f *SourceFile, patterns []string, excludeKinds map[stri
 		localFuncs[fn.Name] = true
 	}
 	for i := 0; i < len(toks); i++ {
-		// C++ new 表达式：new Type / new (buf) Type / new Type[n]
-		if toks[i].Text == "new" {
+		// C++ new 表达式：new Type / new (buf) Type / new Type[n]（Rust 构造器分离）
+		if !rust && toks[i].Text == "new" {
 			placement := i+1 < len(toks) && toks[i+1].Text == "("
 			array := false
 			// 查看后面是否出现 [N]
@@ -1299,11 +1299,8 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 			})
 			for _, call := range fn.Calls {
 				reachCalls = append(reachCalls, call)
-				// 解析本地目标
-				targets := idx.MatchFuncName(call.Name)
-				if len(targets) == 0 && call.Recv == "" {
-					targets = idx.MatchFuncName(call.Callee)
-				}
+				// 解析本地目标：裸调用优先非方法函数，避免同名方法污染。
+				targets := matchCallTargets(idx, call)
 				for _, t := range targets {
 					if !visited[t] {
 						visited[t] = true
@@ -1314,12 +1311,11 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 				if len(targets) == 0 && call.Recv == "" && isLocalCallable(fn, call.Callee) {
 					unknown = append(unknown, fmt.Sprintf("%s:%d %s", fn.File.Rel, call.Line, call.Name))
 				}
-				if len(targets) == 0 && call.Recv != "" {
-					recvRoot := call.Recv
-					if dot := strings.IndexAny(recvRoot, ".:"); dot >= 0 {
-						recvRoot = recvRoot[:dot]
-					}
-					if isLocalCallable(fn, recvRoot) || isLocalValue(fn, recvRoot) {
+				if call.Recv != "" {
+					recvRoot := firstSeg(call.Recv)
+					if isLocalValue(fn, recvRoot) {
+						unknown = append(unknown, fmt.Sprintf("%s:%d %s (动态分派)", fn.File.Rel, call.Line, call.Name))
+					} else if len(targets) == 0 && isLocalCallable(fn, recvRoot) {
 						unknown = append(unknown, fmt.Sprintf("%s:%d %s (动态分派)", fn.File.Rel, call.Line, call.Name))
 					}
 				}
@@ -1461,10 +1457,7 @@ func countRecursiveComponents(idx *FuncIndex, reach []int) int {
 	for _, n := range reach {
 		fn := idx.Funcs[n]
 		for _, call := range fn.Calls {
-			targets := idx.MatchFuncName(call.Name)
-			if len(targets) == 0 && call.Recv == "" {
-				targets = idx.MatchFuncName(call.Callee)
-			}
+			targets := matchCallTargets(idx, call)
 			for _, t := range targets {
 				if reachSet[t] {
 					adj[n] = append(adj[n], t)
@@ -2771,3 +2764,37 @@ func firstSeg(s string) string {
 
 func goos() string   { return runtime.GOOS }
 func goarch() string { return runtime.GOARCH }
+
+// matchCallTargets 解析调用目标：裸调用仅匹配非方法函数以避免同名方法污染。
+func matchCallTargets(idx *FuncIndex, call Call) []int {
+	if call.Recv == "" {
+		name := call.Name
+		if ids, ok := idx.BySimple[name]; ok {
+			var out []int
+			for _, i := range ids {
+				if !idx.Funcs[i].IsMethod {
+					out = append(out, i)
+				}
+			}
+			if len(out) > 0 {
+				return out
+			}
+		}
+		// 带包名/限定形式的裸调用
+		if dot := strings.LastIndex(name, "."); dot >= 0 {
+			name = name[dot+1:]
+		}
+		ids := idx.BySimple[name]
+		var out []int
+		for _, i := range ids {
+			if !idx.Funcs[i].IsMethod {
+				out = append(out, i)
+			}
+		}
+		return out
+	}
+	if ids, ok := idx.ByQual[call.Name]; ok {
+		return ids
+	}
+	return idx.BySimple[call.Callee]
+}
