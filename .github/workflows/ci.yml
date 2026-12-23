@@ -18,6 +18,13 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: 校验安装脚本语法
+        shell: bash
+        run: |
+          bash -n scripts/install/install.sh
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("scripts/install/install.ps1",[ref]$null,[ref]$errs); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }'
+          fi
       - name: 单元与验收测试
         run: go test ./...
       - name: 静态检查

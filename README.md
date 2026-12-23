@@ -17,6 +17,7 @@ M6 混合语言分析按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs
 | 服务与客户端开发者 | [Go、数据库、TypeScript、React、Vue 和 Node.js](docs/application.md) |
 | 私有项目维护者 | [本地规则迁移与加载契约](docs/local-policy.md) |
 | M6 使用与交接 | [M6 规范](docs/m6.md) → [兼容矩阵](docs/compatibility-report.md) → [规则能力清单](docs/m6-capabilities.md) → [M6 进度](docs/m6-progress.md) |
+| 安装与分发 | [安装说明](docs/installation.md)（Windows/Linux 安装脚本、固定版本与 PATH 行为） |
 | M6.3 使用与交接 | [M6.3 设计](docs/m6.3.md) → [接口约定](docs/interfaces.md) → [M6.3 验收](docs/m6.3-acceptance.md) → [M6.3 迁移](docs/m6.3-migration.md) → [M6.3 进度](docs/m6.3-progress.md) |
 | M6.2 使用与交接 | [M6.2 设计](docs/m6.2.md) → [分析计划契约](docs/m6.2-plans.md) → [接口约定](docs/interfaces.md) → [M6.2 验收](docs/m6.2-acceptance.md) → [M6.2 进度](docs/m6.2-progress.md) |
 | M6.1 使用与交接 | [M6.1 设计](docs/m6.1.md) → [接口约定](docs/interfaces.md) → [M6.1 验收](docs/m6.1-acceptance.md) → [M6.1 进度](docs/m6.1-progress.md) |
@@ -35,9 +36,28 @@ M6 混合语言分析按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs
 
 ## 获取 CLI
 
-计划仅通过 [GitHub Releases](https://github.com/YoFut/Standards/releases) 分发预编译程序，首批目标为 Windows 和 Linux 的 amd64。下载对应平台的压缩包并核验摘要，解压后直接运行或将所在目录加入 PATH。无需为各语言项目添加 Standards 依赖。分析 Go 包仍需本机 Go 工具链，其他预设所需工具由 `doctor` 检查。
+仅通过 [GitHub Releases](https://github.com/YoFut/Standards/releases) 分发预编译程序，首批目标为 Windows 和 Linux 的 amd64。可使用自动安装脚本下载、校验 `SHA256SUMS` 并配置用户 PATH（只修改用户环境，无需管理员权限）：
 
-发布流程尚待 M5 实现。下列命令供从源码构建和本地验证使用。
+```sh
+# Linux amd64
+curl -LsSf https://github.com/YoFut/Standards/releases/latest/download/install.sh | sh
+
+# 固定版本（CI 建议）
+curl -LsSf -o install.sh https://github.com/YoFut/Standards/releases/download/v0.6.3/install.sh
+sh install.sh --version 0.6.3 --no-modify-path
+```
+
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
+
+# 固定版本
+.\install.ps1 -Version 0.6.3 -NoModifyPath
+```
+
+安装参数、环境变量、PATH 行为与安全边界见 [安装说明](docs/installation.md)。也可下载对应平台压缩包并核验摘要后手动解压或加入 PATH。无需为各语言项目添加 Standards 依赖。分析 Go 包仍需本机 Go 工具链，其他预设所需工具由 `doctor` 检查。
+
+下列命令供从源码构建和本地验证使用。
 
 ## 本机使用
 
@@ -106,7 +126,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/accept.ps1
 - 规则编号是开发输入，已逐条迁入 `rules/<类别>/<ID>.toml`。任何尚未实现的强制检查都不会报告为通过。
 - 本仓库只分发主机工具、配置和测试数据。业务项目不链接检查器，不向浏览器分发检查器。编译选项改变、业务修复和运行时防护须单独评估体积与性能。
 - 项目专用规则归各业务仓库维护。本地加载器待实现。工具不依赖绝对目录、模型、Skill 或聊天记录。
-- 规范版本为草案 0.1，当前候选包版本 `0.6.2-dev`（未签名本地测试产物）；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
+- 规范版本为草案 0.1，当前候选包版本 `0.6.3-dev`（未签名本地测试产物）；后续示例中的命令、包名和文件布局以实际模块名为准（`github.com/YoFut/Standards`）。
 
 **交接方式**　将本仓库作为工作目录，把开发任务书开头的指令交给开发模型。每个阶段都要求提交可复现的测试证据。
 
