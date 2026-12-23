@@ -869,6 +869,9 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 			ctx.Defines = append(ctx.Defines, "-DCONFIG_IDF_TARGET_"+norm)
 		}
 	}
+	if lowerFW["arduino"] && isESP32MCU(env.MCU) {
+		ctx.Defines = appendDefinesUnique(ctx.Defines, arduinoESP32FrameworkDefines(env, arduinoIDFVersionFromDirs(fwDirs))...)
+	}
 	if len(env.Framework) > 0 {
 		ctx.Defines = append(ctx.Defines, "-DPLATFORMIO=60100")
 	}
@@ -938,6 +941,91 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 		}
 	}
 	return ctx
+}
+
+// isESP32MCU 判断目标是否属于 ESP32 系列。
+func isESP32MCU(mcu string) bool {
+	norm := strings.ToLower(strings.TrimSpace(mcu))
+	norm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(norm)
+	return strings.HasPrefix(norm, "esp32")
+}
+
+// appendDefinesUnique 按完整参数去重追加宏定义，保持框架与项目的既有顺序。
+func appendDefinesUnique(defines []string, values ...string) []string {
+	for _, value := range values {
+		if value == "" || containsStringExact(defines, value) {
+			continue
+		}
+		defines = append(defines, value)
+	}
+	return defines
+}
+
+// arduinoESP32FrameworkDefines 还原 Arduino-ESP32 框架的全局宏，不执行项目脚本。
+func arduinoESP32FrameworkDefines(env *PIOEnv, idfVersion string) []string {
+	defines := []string{
+		"-DHAVE_CONFIG_H",
+		`-DMBEDTLS_CONFIG_FILE="mbedtls/esp_config.h"`,
+		"-DUNITY_INCLUDE_CONFIG_H",
+		"-DWITH_POSIX",
+		"-D_GNU_SOURCE",
+		"-D_POSIX_READER_WRITER_LOCKS",
+	}
+	if idfVersion != "" {
+		defines = append(defines, `-DIDF_VER="`+sanitizeMacroString(idfVersion)+`"`)
+	}
+	defines = append(defines,
+		"-DESP_PLATFORM",
+		"-DESP32",
+		"-DARDUINO_ARCH_ESP32",
+	)
+	if env != nil {
+		if variant := sanitizeMacroString(env.Variant); variant != "" {
+			defines = append(defines, `-DARDUINO_VARIANT="`+variant+`"`)
+		}
+	}
+	return defines
+}
+
+func sanitizeMacroString(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.ReplaceAll(value, `\`, "")
+	value = strings.ReplaceAll(value, `"`, "")
+	return value
+}
+
+// arduinoIDFVersionFromDirs 从框架 SDK 路径定位 versions.txt，读取实际 IDF 版本。
+func arduinoIDFVersionFromDirs(fwDirs []string) string {
+	for _, dir := range fwDirs {
+		sl := filepath.ToSlash(dir)
+		idx := strings.Index(sl, "/tools/sdk/")
+		if idx < 0 {
+			continue
+		}
+		root := filepath.FromSlash(sl[:idx])
+		if version := frameworkIDFVersion(root); version != "" {
+			return version
+		}
+	}
+	return ""
+}
+
+func frameworkIDFVersion(pkg string) string {
+	data, err := os.ReadFile(filepath.Join(pkg, "tools", "sdk", "versions.txt"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "esp-idf:") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "esp-idf:")))
+		if len(fields) > 0 {
+			return fields[0]
+		}
+	}
+	return ""
 }
 
 func isDangerousPIOFlag(tok string) bool {
@@ -1126,8 +1214,10 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 	if isDir(incRoot) {
 		dirs = appendUnique(dirs, incRoot)
 	}
-	// 框架构建脚本固定提供 mbedTLS 证书束头目录，显式加入 SDK 组保证可见。
+	// 框架构建脚本固定提供 mbedTLS 端口与证书束头目录；
+	// esp_config.h 通过宏展开被包含，include 闭包扫描看不到它。
 	for _, rel := range []string{
+		filepath.Join("mbedtls", "port", "include"),
 		filepath.Join("mbedtls", "esp_crt_bundle", "include"),
 	} {
 		if d := filepath.Join(incRoot, rel); isDir(d) {

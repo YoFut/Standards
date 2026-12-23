@@ -218,6 +218,82 @@ func TestArduinoSDKHeadersPrecedeLibraryWrappers(t *testing.T) {
 	runHostCppSyntaxCheck(t, ctx.Args, filepath.Join(root, "src", "main.cpp"))
 }
 
+func TestArduinoESP32DefinesEnableMbedTLSPlatformTime(t *testing.T) {
+	root := t.TempDir()
+	pkgRoot := t.TempDir()
+	t.Setenv("PLATFORMIO_PACKAGES_DIR", pkgRoot)
+	fw := filepath.Join(pkgRoot, "framework-arduinoespressif32")
+	sdkInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "include")
+	portInc := filepath.Join(sdkInc, "mbedtls", "port", "include")
+	mbedInc := filepath.Join(sdkInc, "mbedtls", "mbedtls", "include")
+	sdkconfigInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "qio_qspi", "include")
+	touchFile(t, filepath.Join(fw, "tools", "sdk", "versions.txt"), "esp-idf: v4.4.7 38eeba213a\n")
+	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")
+	touchFile(t, filepath.Join(sdkconfigInc, "sdkconfig.h"),
+		"#define CONFIG_MBEDTLS_HAVE_TIME_DATE 1\n#define MBEDTLS_PLATFORM_TIME_ALT 1\n")
+	touchFile(t, filepath.Join(portInc, "mbedtls", "esp_config.h"),
+		"#ifndef ESP_CONFIG_H\n#define ESP_CONFIG_H\n#include \"sdkconfig.h\"\n#endif\n")
+	touchFile(t, filepath.Join(mbedInc, "mbedtls", "config.h"),
+		"#ifndef MBEDTLS_CONFIG_H\n#define MBEDTLS_CONFIG_H\n/* default config: MBEDTLS_PLATFORM_TIME_ALT disabled */\n#endif\n")
+	touchFile(t, filepath.Join(mbedInc, "mbedtls", "platform_time.h"),
+		"#ifndef MBEDTLS_PLATFORM_TIME_H\n#define MBEDTLS_PLATFORM_TIME_H\n"+
+			"#if defined(MBEDTLS_CONFIG_FILE)\n#include MBEDTLS_CONFIG_FILE\n#else\n#include \"mbedtls/config.h\"\n#endif\n"+
+			"#if defined(MBEDTLS_PLATFORM_TIME_ALT)\nint mbedtls_platform_set_time(void (*f)(void));\n#endif\n#endif\n")
+	touchFile(t, filepath.Join(root, "src", "main.cpp"),
+		"#include <mbedtls/platform_time.h>\nstatic void hook(void) {}\nint probe() { return mbedtls_platform_set_time(hook); }\n")
+	env := &PIOEnv{Name: "demo", Framework: []string{"arduino"}, MCU: "esp32s3", Variant: "esp32s3", MemoryType: "qio_qspi"}
+	ctx := BuildPIOCompileContext(root, &PIOInfo{Root: root}, env)
+	for _, want := range []string{
+		"-DHAVE_CONFIG_H",
+		`-DMBEDTLS_CONFIG_FILE="mbedtls/esp_config.h"`,
+		`-DIDF_VER="v4.4.7"`,
+		"-DESP_PLATFORM",
+		"-DESP32",
+		"-DARDUINO_ARCH_ESP32",
+	} {
+		if !containsStringExact(ctx.Defines, want) {
+			t.Fatalf("框架宏缺失 %q\n全部: %v", want, ctx.Defines)
+		}
+	}
+	hasInclude := func(want string) bool {
+		for _, dir := range ctx.IncludeDirs {
+			if samePathFold(dir, want) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasInclude(portInc) {
+		t.Fatalf("缺少 mbedtls port include: %v", ctx.IncludeDirs)
+	}
+	if !hasInclude(sdkconfigInc) {
+		t.Fatalf("缺少 sdkconfig include: %v", ctx.IncludeDirs)
+	}
+	runHostCppSyntaxCheck(t, ctx.Args, filepath.Join(root, "src", "main.cpp"))
+}
+
+func TestNonESP32ArduinoDoesNotGetESP32FrameworkDefines(t *testing.T) {
+	root := t.TempDir()
+	pkgRoot := t.TempDir()
+	t.Setenv("PLATFORMIO_PACKAGES_DIR", pkgRoot)
+	fw := filepath.Join(pkgRoot, "framework-arduino-avr")
+	touchFile(t, filepath.Join(fw, "cores", "arduino", "Arduino.h"), "//")
+	touchFile(t, filepath.Join(root, "src", "main.cpp"), "#include <Arduino.h>\nint probe() { return 0; }\n")
+	env := &PIOEnv{Name: "avr", Framework: []string{"arduino"}, MCU: "atmega328p", Variant: "standard"}
+	ctx := BuildPIOCompileContext(root, &PIOInfo{Root: root}, env)
+	for _, unwanted := range []string{
+		"-DHAVE_CONFIG_H",
+		`-DMBEDTLS_CONFIG_FILE="mbedtls/esp_config.h"`,
+		"-DESP_PLATFORM",
+		"-DESP32",
+		"-DARDUINO_ARCH_ESP32",
+	} {
+		if containsStringExact(ctx.Defines, unwanted) {
+			t.Fatalf("非 ESP32 Arduino 不应注入 %q: %v", unwanted, ctx.Defines)
+		}
+	}
+}
+
 func runHostCppSyntaxCheck(t *testing.T, args []string, source string) {
 	t.Helper()
 	compiler, err := exec.LookPath("g++")
