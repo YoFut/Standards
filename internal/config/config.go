@@ -87,6 +87,7 @@ type Config struct {
 	Rules      map[string]string          `toml:"rules"`
 	Policy     Policy                     `toml:"policy"`
 	Toolchains map[string]ToolchainConfig `toml:"toolchains"`
+	Execution  ExecutionConfig            `toml:"execution"`
 }
 
 // IsSchema2 判断配置是否采用 M6 多工程 schema。
@@ -146,6 +147,9 @@ func Load(root string) (*Config, []byte, error) {
 		if err := validateConfigV1(&cfg); err != nil {
 			return nil, data, fmt.Errorf("%s: %w", ConfigFileName, err)
 		}
+	}
+	if err := cfg.Execution.Validate(); err != nil {
+		return nil, data, fmt.Errorf("%s: %w", ConfigFileName, err)
 	}
 	return &cfg, data, nil
 }
