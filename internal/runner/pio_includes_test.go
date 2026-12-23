@@ -227,10 +227,13 @@ func TestArduinoESP32DefinesEnableMbedTLSPlatformTime(t *testing.T) {
 	portInc := filepath.Join(sdkInc, "mbedtls", "port", "include")
 	mbedInc := filepath.Join(sdkInc, "mbedtls", "mbedtls", "include")
 	sdkconfigInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "qio_qspi", "include")
+	wrongMemInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "dio_opi", "include")
 	touchFile(t, filepath.Join(fw, "tools", "sdk", "versions.txt"), "esp-idf: v4.4.7 38eeba213a\n")
 	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")
 	touchFile(t, filepath.Join(sdkconfigInc, "sdkconfig.h"),
 		"#define CONFIG_MBEDTLS_HAVE_TIME_DATE 1\n#define MBEDTLS_PLATFORM_TIME_ALT 1\n")
+	touchFile(t, filepath.Join(wrongMemInc, "sdkconfig.h"),
+		"/* dio_opi: MBEDTLS_PLATFORM_TIME_ALT disabled */\n")
 	touchFile(t, filepath.Join(portInc, "mbedtls", "esp_config.h"),
 		"#ifndef ESP_CONFIG_H\n#define ESP_CONFIG_H\n#include \"sdkconfig.h\"\n#endif\n")
 	touchFile(t, filepath.Join(mbedInc, "mbedtls", "config.h"),
@@ -268,6 +271,9 @@ func TestArduinoESP32DefinesEnableMbedTLSPlatformTime(t *testing.T) {
 	}
 	if !hasInclude(sdkconfigInc) {
 		t.Fatalf("缺少 sdkconfig include: %v", ctx.IncludeDirs)
+	}
+	if hasInclude(wrongMemInc) {
+		t.Fatalf("不应加入未选中的 memory_type 头目录: %v", ctx.IncludeDirs)
 	}
 	runHostCppSyntaxCheck(t, ctx.Args, filepath.Join(root, "src", "main.cpp"))
 }

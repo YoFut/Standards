@@ -1225,14 +1225,16 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 		}
 	}
 	mem := strings.ToLower(strings.TrimSpace(env.MemoryType))
+	memSelected := false
 	if mem != "" {
 		cand := filepath.Join(sdk, mem, "include")
 		if isDir(cand) {
 			dirs = appendUnique(dirs, cand)
+			memSelected = true
 		}
 	}
 	entries, rerr := os.ReadDir(sdk)
-	if rerr == nil {
+	if rerr == nil && !memSelected {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
 			if e.IsDir() {
@@ -1240,14 +1242,16 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 			}
 		}
 		sort.Strings(names)
-		if isDir(filepath.Join(sdk, "qio_qspi", "include")) {
-			dirs = appendUnique(dirs, filepath.Join(sdk, "qio_qspi", "include"))
-		}
-		for _, n := range names {
-			cand := filepath.Join(sdk, n, "include")
-			if isDir(cand) && fileExists(filepath.Join(cand, "sdkconfig.h")) {
-				dirs = appendUnique(dirs, cand)
-				break
+		fallback := filepath.Join(sdk, "qio_qspi", "include")
+		if isDir(fallback) {
+			dirs = appendUnique(dirs, fallback)
+		} else {
+			for _, n := range names {
+				cand := filepath.Join(sdk, n, "include")
+				if isDir(cand) && fileExists(filepath.Join(cand, "sdkconfig.h")) {
+					dirs = appendUnique(dirs, cand)
+					break
+				}
 			}
 		}
 	}
