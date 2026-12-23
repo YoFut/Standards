@@ -429,6 +429,9 @@ func Run(ctx context.Context, opt Options) Result {
 		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group)})
 		engineStart := time.Now()
 		out, ok := callEngineSafe(engineName, engineHandlers[engineName], ctx, opt.Root, opt, matched, group)
+		if ok {
+			enrichNativeFacts(engineName, opt.Root, opt, matched, &out)
+		}
 		if !ok {
 			reason := "引擎 " + engineName + " 内部异常，已隔离"
 			fail := report.Failure{Kind: "tool", Project: opt.Project, Target: opt.Target, Message: reason, ReasonCode: "engine_panic"}

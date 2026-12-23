@@ -219,30 +219,34 @@ func evidenceFromEngine(engine string, opt Options, out engineResult) engineEvid
 	// 引擎未记录目标上下文时，按 unknown 处理而不是猜测。
 	if engine == "go.types" {
 		set(factsproto.CapTargetContext, string(factsproto.StatusPartial))
-		if f := out.Facts; f != nil && (f.Coverage.DiscoveredFiles > 0 || len(f.Coverage.Packages) > 0) {
-			cs := func(v string) string { return factsproto.NormalizeStatus(v) }
-			set(factsproto.CapSyntaxAST, cs(f.Capabilities.Syntax))
-			set(factsproto.CapNativeCompileDiagnostics, cs(f.Capabilities.NativeDiagnostics))
-			set(capTypeInformation, cs(f.Capabilities.TypeInformation))
-			set(capResolvedSymbols, cs(f.Capabilities.ResolvedSymbols))
-			set(capResolvedCalls, cs(f.Capabilities.ResolvedCalls))
-			set(factsproto.CapConstantEvaluation, cs(f.Capabilities.ConstantEvaluation))
-			set(factsproto.CapCallGraph, cs(f.Capabilities.CallGraph))
-			set(capDataflow, cs(f.Capabilities.Dataflow))
-			if f.Context.Target != "" || (f.Context.GOOS != "" && f.Context.GOARCH != "") {
-				set(factsproto.CapTargetContext, string(factsproto.StatusComplete))
-			} else {
-				set(factsproto.CapTargetContext, string(factsproto.StatusUnavailable))
-			}
-			ev.Coverage = &report.EvidenceCoverage{
-				DiscoveredFiles: f.Coverage.DiscoveredFiles,
-				AnalyzedFiles:   f.Coverage.AnalyzedFiles,
-				UnknownFiles:    f.Coverage.UnknownFiles,
-			}
-			if f.Capabilities.TypeInformation == string(factsproto.StatusFailed) && ev.AnalysisState == "" {
-				ev.AnalysisState = string(factsproto.StatusFailed)
-				ev.Reason = "Go 语义事实加载失败"
-			}
+	}
+	if f := out.Facts; f != nil {
+		cs := func(v string) string { return factsproto.NormalizeStatus(v) }
+		set(factsproto.CapSyntaxAST, cs(f.Capabilities.Syntax))
+		set(factsproto.CapNativeCompileDiagnostics, cs(f.Capabilities.NativeDiagnostics))
+		set(capTypeInformation, cs(f.Capabilities.TypeInformation))
+		set(capResolvedSymbols, cs(f.Capabilities.ResolvedSymbols))
+		set(capResolvedCalls, cs(f.Capabilities.ResolvedCalls))
+		set(factsproto.CapConstantEvaluation, cs(f.Capabilities.ConstantEvaluation))
+		set(factsproto.CapCallGraph, cs(f.Capabilities.CallGraph))
+		set(capDataflow, cs(f.Capabilities.Dataflow))
+		if f.Context.Target != "" || (f.Context.GOOS != "" && f.Context.GOARCH != "") {
+			set(factsproto.CapTargetContext, string(factsproto.StatusComplete))
+		} else {
+			set(factsproto.CapTargetContext, string(factsproto.StatusUnavailable))
+		}
+		ev.Coverage = &report.EvidenceCoverage{
+			DiscoveredFiles: f.Coverage.DiscoveredFiles,
+			AnalyzedFiles:   f.Coverage.AnalyzedFiles,
+			UnknownFiles:    f.Coverage.UnknownFiles,
+		}
+		if f.Capabilities.TypeInformation == string(factsproto.StatusFailed) && ev.AnalysisState == "" {
+			ev.AnalysisState = string(factsproto.StatusFailed)
+			ev.Reason = "语义事实加载失败"
+		}
+		if f.Capabilities.NativeDiagnostics == string(factsproto.StatusFailed) && ev.AnalysisState == "" {
+			ev.AnalysisState = string(factsproto.StatusFailed)
+			ev.Reason = "原生诊断执行失败"
 		}
 	}
 	fillUnavailable()
