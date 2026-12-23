@@ -287,6 +287,9 @@ func validateLockV2(l *Lock) error {
 		if src.PlansDigest != "" && !digestPattern.MatchString(src.PlansDigest) {
 			return fmt.Errorf("%s: localSources[%d].plansDigest 不是合法的 sha256 摘要", LockFileName, i)
 		}
+		if src.StagesDigest != "" && !digestPattern.MatchString(src.StagesDigest) {
+			return fmt.Errorf("%s: localSources[%d].stagesDigest 不是合法的 sha256 摘要", LockFileName, i)
+		}
 	}
 	if l.AdaptersDigest != "" && !digestPattern.MatchString(l.AdaptersDigest) {
 		return fmt.Errorf("%s: 字段 adaptersDigest 不是合法的 sha256 摘要", LockFileName)
@@ -408,6 +411,13 @@ func compareLockV2(lock, want *Lock) []string {
 					diffs = append(diffs, fmt.Sprintf("[计划待迁移] 本地规则来源 %s 未记录分析计划摘要: 锁文件缺少 plansDigest，当前 %s", root, wv.PlansDigest))
 				} else {
 					diffs = append(diffs, fmt.Sprintf("[计划漂移] 本地规则来源 %s 的分析计划摘要不一致: 锁文件 %q，当前 %q", root, lv.PlansDigest, wv.PlansDigest))
+				}
+			}
+			if lv.StagesDigest != wv.StagesDigest {
+				if lv.StagesDigest == "" && wv.StagesDigest != "" {
+					diffs = append(diffs, fmt.Sprintf("[阶段待迁移] 本地规则来源 %s 未记录阶段摘要: 锁文件缺少 stagesDigest，当前 %s", root, wv.StagesDigest))
+				} else {
+					diffs = append(diffs, fmt.Sprintf("[阶段漂移] 本地规则来源 %s 的阶段摘要不一致: 锁文件 %q，当前 %q", root, lv.StagesDigest, wv.StagesDigest))
 				}
 			}
 		}

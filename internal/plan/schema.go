@@ -33,6 +33,8 @@ type Step struct {
 	Cases   []string
 	Args    map[string]any
 	Outputs map[string][]string
+	// Stage 是该步骤所属阶段（static/ci/release）。
+	Stage string
 }
 
 // Plan 表示已通过结构与语义校验的分析计划。
@@ -110,8 +112,8 @@ func Parse(data []byte, ruleID string, spec *facts.Spec, path string) (*Plan, er
 		}
 	}
 	schema, ok := obj["schema"].(int64)
-	if !ok || schema != 1 {
-		return nil, fmt.Errorf("%s: schema 必须为整数 1", path)
+	if !ok || (schema != 1 && schema != 2) {
+		return nil, fmt.Errorf("%s: schema 必须为整数 1 或 2", path)
 	}
 	rule, err := requireString(obj, "rule", path)
 	if err != nil {
@@ -140,7 +142,7 @@ func Parse(data []byte, ruleID string, spec *facts.Spec, path string) (*Plan, er
 		return nil, fmt.Errorf("%s: steps 超过上限 %d", path, MaxSteps)
 	}
 	requiredFields := spec.RequiredFields()
-	p := &Plan{Schema: 1, Rule: rule, Include: includes}
+	p := &Plan{Schema: schema, Rule: rule, Include: includes}
 	assigned := map[string]string{}
 	for i, raw := range rawSteps {
 		stObj, ok := raw.(map[string]any)

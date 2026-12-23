@@ -30,6 +30,10 @@ type factsOutcome struct {
 type factsShared struct {
 	wsRoot            string
 	sourceDigest      string
+	sourceDigestErr   error
+	sourceDigestOnce  sync.Once
+	root              string
+	relPaths          []string
 	cache             *plan.AnalysisCache
 	inputs            map[string]*plan.ApprovedInputs
 	specCache         map[string]*facts.Spec
@@ -39,22 +43,26 @@ type factsShared struct {
 
 func newFactsShared(opt Options, matched []config.File, wsRoot string) *factsShared {
 	sh := &factsShared{
-		wsRoot: wsRoot, cache: plan.NewAnalysisCache(opt.Root),
+		wsRoot: wsRoot, root: opt.Root, cache: plan.NewAnalysisCache(opt.Root),
 		inputs: map[string]*plan.ApprovedInputs{}, specCache: map[string]*facts.Spec{},
 	}
-	relPaths := make([]string, 0, len(matched))
 	for _, f := range matched {
-		relPaths = append(relPaths, filepath.ToSlash(f.Rel))
+		sh.relPaths = append(sh.relPaths, filepath.ToSlash(f.Rel))
 	}
-	sort.Strings(relPaths)
-	if d, err := facts.SourceDigest(opt.Root, relPaths); err == nil {
-		sh.sourceDigest = d
-	}
-	sh.sourceDigestCount = 1
-	if sh.cache == nil {
-		sh.cache = plan.NewAnalysisCache(opt.Root)
-	}
+	sort.Strings(sh.relPaths)
 	return sh
+}
+
+// ensureSourceDigest 惰性计算目标源码摘要；纯延期规则不触发。
+func (sh *factsShared) ensureSourceDigest(root string) (string, error) {
+	sh.sourceDigestOnce.Do(func() {
+		if sh.root != "" {
+			root = sh.root
+		}
+		sh.sourceDigest, sh.sourceDigestErr = facts.SourceDigest(root, sh.relPaths)
+		sh.sourceDigestCount = 1
+	})
+	return sh.sourceDigest, sh.sourceDigestErr
 }
 
 func (sh *factsShared) approvedInputs(rule *catalog.Rule) *plan.ApprovedInputs {
@@ -107,35 +115,42 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 			Failures: []report.Failure{{Kind: "config", Rule: r.ID, Message: coverage.Reason, ReasonCode: "config_error"}},
 		})
 	}
-	sourceDigest := sh.sourceDigest
-	if sourceDigest == "" {
-		relPaths := make([]string, 0, len(matched))
-		for _, f := range matched {
-			relPaths = append(relPaths, filepath.ToSlash(f.Rel))
-		}
-		sort.Strings(relPaths)
-		d, derr := facts.SourceDigest(opt.Root, relPaths)
-		if derr != nil {
-			coverage.State = "failed"
-			coverage.Reason = "计算目标源码摘要失败: " + derr.Error()
-			coverage.ReasonCode = "config_error"
-			exec.ParseStatus = "error"
-			exec.FailureCode = "config_error"
-			return finish(factsOutcome{
-				Failures: []report.Failure{{Kind: "config", Rule: r.ID, Message: coverage.Reason, ReasonCode: "config_error"}},
-			})
-		}
-		sourceDigest = d
+	stage := normalizeStageOpt(opt.Stage)
+	if plan.StageRank(stage) < plan.StageRank(plan.StageRelease) {
+		coverage.State = "deferred"
+		coverage.Stage = stage
+		coverage.DeferredSteps = 1
+		coverage.Reason = "外部证据步骤阶段 release 在当前 " + stage + " 阶段延期"
+		coverage.ReasonCode = "stage_deferred"
+		coverage.Category = "deferred"
+		exec.ParseStatus = "deferred"
+		exec.Reason = coverage.Reason
+		return finish(factsOutcome{})
+	}
+	sourceDigest, derr := sh.ensureSourceDigest(opt.Root)
+	if derr != nil {
+		coverage.State = "failed"
+		coverage.Reason = "计算目标源码摘要失败: " + derr.Error()
+		coverage.ReasonCode = "config_error"
+		exec.ParseStatus = "error"
+		exec.FailureCode = "config_error"
+		return finish(factsOutcome{
+			Failures: []report.Failure{{Kind: "config", Rule: r.ID, Message: coverage.Reason, ReasonCode: "config_error"}},
+		})
 	}
 	evPath := facts.EvidenceDir + "/" + r.ID + ".json"
 	ev := facts.LoadProductionEvidence(sh.wsRoot, spec, facts.Bindings{
-		RuleID:       r.ID,
-		RuleDigest:   r.ContentDigest,
-		Project:      opt.Project,
-		Target:       opt.Target,
-		SourceDigest: sourceDigest,
+		RuleID:        r.ID,
+		RuleDigest:    r.ContentDigest,
+		Project:       opt.Project,
+		Target:        opt.Target,
+		SourceDigest:  sourceDigest,
+		RequireStrong: plan.StageRank(stage) >= plan.StageRank(plan.StageRelease),
 		CollectorApproved: func(name, digest string) bool {
 			return trust.IsApprovedCollector(sh.wsRoot, name, digest)
+		},
+		ToolApproved: func(name, digest string) bool {
+			return trust.IsApprovedToolDigest(sh.wsRoot, name, digest)
 		},
 	})
 	eval := facts.Evaluate(spec, ev.Input, nil)
@@ -192,11 +207,12 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 	return finish(out)
 }
 
-// runPlanRule 执行 M6.2 本地分析计划，合并静态、产物与外部证据结果。
+// runPlanRule 执行 M6.2/M6.3 本地分析计划，按阶段调度活动步骤并保留延期统计。
 func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShared, started time.Time) factsOutcome {
 	r := pr.Rule
 	pl := r.Plan
-	coverage := report.Coverage{ID: r.ID, Files: len(matched), Engine: r.Engine}
+	stage := normalizeStageOpt(opt.Stage)
+	coverage := report.Coverage{ID: r.ID, Files: len(matched), Engine: r.Engine, Stage: stage}
 	exec := report.Execution{
 		Rule: r.ID, Tool: "facts.v1", Operation: "plan", RequestedMode: opt.analysisMode(), ActualMode: "plan",
 		Files: len(matched), StartedAt: started.UTC().Format(time.RFC3339Nano),
@@ -219,43 +235,92 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		exec.Reason = coverage.Reason
 		return finish(factsOutcome{Failures: []report.Failure{{Kind: "config", Rule: r.ID, Message: coverage.Reason, ReasonCode: "config_error"}}})
 	}
+	activeCases, activeIdx, deferredIdx := plan.ActiveCases(pl, stage)
+	activeSet := map[int]bool{}
+	for _, i := range activeIdx {
+		activeSet[i] = true
+	}
+	stepsStatus := make([]report.PlanStepStatus, len(pl.Steps))
+	for i, st := range pl.Steps {
+		ps := report.PlanStepStatus{Index: i, Op: st.Op, Cases: append([]string{}, st.Cases...), Stage: st.Stage}
+		if activeSet[i] {
+			ps.State = "executed"
+		} else {
+			ps.State = "deferred"
+			ps.Reason = "步骤阶段 " + st.Stage + " 在当前 " + stage + " 阶段延期"
+		}
+		stepsStatus[i] = ps
+	}
+	coverage.ActiveSteps = len(activeIdx)
+	coverage.DeferredSteps = len(deferredIdx)
+	coverage.Steps = stepsStatus
+	if len(activeIdx) == 0 {
+		coverage.State = "deferred"
+		coverage.Reason = "全部步骤延期：当前 " + stage + " 阶段无活动步骤"
+		coverage.ReasonCode = "stage_deferred"
+		coverage.Category = "deferred"
+		exec.ParseStatus = "deferred"
+		exec.Reason = coverage.Reason
+		return finish(factsOutcome{})
+	}
 	rels := make([]string, 0, len(matched))
 	for _, f := range matched {
 		rels = append(rels, filepath.ToSlash(f.Rel))
 	}
 	sort.Strings(rels)
-	evidenceLoaded := false
-	var evidenceResult facts.EvidenceResult
 	var evOnce sync.Once
+	var evidenceResult facts.EvidenceResult
 	loadEvidence := func() facts.EvidenceResult {
 		evOnce.Do(func() {
+			srcDigest, derr := sh.ensureSourceDigest(opt.Root)
+			if derr != nil {
+				evidenceResult = facts.EvidenceResult{Input: &facts.Input{}, Issues: []string{"计算目标源码摘要失败: " + derr.Error()}, Codes: []string{"evidence_invalid"}}
+				sh.stats.EvidenceLoads++
+				return
+			}
+			evScenarios := plan.EvidenceScenarios(pl)
+			if len(evScenarios) == 0 {
+				evScenarios = spec.Cases
+			}
 			evidenceResult = facts.LoadProductionEvidence(sh.wsRoot, spec, facts.Bindings{
 				RuleID: r.ID, RuleDigest: r.ContentDigest, Project: opt.Project, Target: opt.Target,
-				SourceDigest: sh.sourceDigest,
+				SourceDigest: srcDigest, PlanDigest: pl.Digest, RequiredScenarios: evScenarios,
+				RequireStrong: plan.StageRank(stage) >= plan.StageRank(plan.StageRelease),
 				CollectorApproved: func(name, digest string) bool {
-					return trust.IsApprovedCollector(sh.wsRoot, name, digest)
+					return trust.VerifyCollector(sh.wsRoot, name, digest)
+				},
+				ToolApproved: func(name, digest string) bool {
+					return trust.IsApprovedToolDigest(sh.wsRoot, name, digest)
 				},
 			})
-			evidenceLoaded = true
+			sh.stats.EvidenceLoads++
 		})
 		return evidenceResult
+	}
+	var inputsOnce sync.Once
+	var loadedInputs *plan.ApprovedInputs
+	inputsLoad := func() *plan.ApprovedInputs {
+		inputsOnce.Do(func() { loadedInputs = sh.approvedInputs(r) })
+		return loadedInputs
 	}
 	pctx := plan.Context{
 		Root: opt.Root, WorkspaceRoot: sh.wsRoot,
 		PolicyRoot: filepath.Join(sh.wsRoot, filepath.FromSlash(r.SourceRoot)),
 		Project:    opt.Project, Target: opt.Target, RuleID: r.ID, RuleDigest: r.ContentDigest,
-		Spec: spec, Matched: rels, SourceDigest: sh.sourceDigest, Cache: sh.cache,
-		Inputs: sh.approvedInputs(r),
-		Stats:  &sh.stats, EvidenceLoad: loadEvidence,
+		Spec: spec, Matched: rels,
+		Cache: sh.cache, InputsLoad: inputsLoad,
+		Stats: &sh.stats, EvidenceLoad: loadEvidence,
 	}
-	outcome := plan.Execute(pl, pctx)
-	if evidenceLoaded {
-		sh.stats.EvidenceLoads++
-	}
+	outcome := plan.ExecuteStage(pl, pctx, stage)
+	activeSubset := spec.Subset(activeCases)
 	in := &facts.Input{Records: outcome.Records}
-	eval := facts.Evaluate(spec, in, nil)
+	var eval facts.Result
+	if activeSubset != nil && len(activeSubset.Cases) > 0 {
+		eval = facts.Evaluate(activeSubset, in, nil)
+	} else {
+		eval = facts.Result{Complete: len(outcome.Issues) == 0}
+	}
 
-	// 合并执行问题与求值问题；跳过由未知场景派生出的重复“缺少必需场景”。
 	var issues []string
 	seenIssue := map[string]bool{}
 	addIssue := func(s string) {
@@ -284,7 +349,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		addIssue(iss)
 	}
 	if !outcome.Complete && len(issues) == 0 {
-		addIssue("scenario_unresolved: 计划未能完整解析所有场景")
+		addIssue("scenario_unresolved: 计划未能完整解析活动场景")
 	}
 	complete := outcome.Complete && eval.Complete
 
@@ -302,7 +367,6 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		path := h.Path
 		sym := fmt.Sprintf("%s:%s#%d", h.Case, h.Field, h.RecordIndex)
 		if path == "" {
-			// 聚合断言失败且没有对应源码位置：明确标为计划级，不冒充源码定位。
 			path = r.PlanPath
 			if path == "" {
 				path = facts.EvidenceDir + "/" + r.ID + ".json"
@@ -319,11 +383,15 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		addDiag(ed.Path, ed.Line, ed.Column, sym)
 	}
 	exec.ValidDiagnostics = len(out.Diags)
+	deferredNote := ""
+	if len(deferredIdx) > 0 {
+		deferredNote = fmt.Sprintf("；延期步骤=%d", len(deferredIdx))
+	}
 	out.Evidence = report.Evidence{
 		Rule: r.ID, Engine: r.Engine, Kind: "plan", Level: "static+evidence",
 		Source: "本地分析计划", Path: r.PlanPath,
-		Detail: fmt.Sprintf("plan=%s；场景可信=%d/%d；命中=%d；额外违规=%d；完整=%t",
-			pl.Digest, len(outcome.Cases), len(spec.Cases), len(eval.Hits), len(outcome.ExtraDiags), complete),
+		Detail: fmt.Sprintf("plan=%s；stage=%s；场景可信=%d/%d；命中=%d；额外违规=%d；完整=%t%s",
+			pl.Digest, stage, len(outcome.Cases), len(activeCases), len(eval.Hits), len(outcome.ExtraDiags), complete, deferredNote),
 	}
 	if !complete {
 		topCode := topIssueCode(codes, issues)
@@ -408,4 +476,12 @@ func dedupeStrings(in []string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// normalizeStageOpt 规范化执行阶段；默认 static。
+func normalizeStageOpt(stage string) string {
+	if _, ok := plan.NormalizeStage(stage); ok {
+		return stage
+	}
+	return plan.StageStatic
 }

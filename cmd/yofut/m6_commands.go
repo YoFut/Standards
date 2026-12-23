@@ -35,7 +35,9 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 	if mode != "basic" && mode != "auto" && mode != "native" {
 		return writeCommandError(opt.format, stdout, stderr, "参数 --mode 仅支持 basic、auto 或 native，收到 "+mode, 2)
 	}
+	stage := stageFromOpt(opt)
 	rep := report.New(modeType)
+	rep.Stage = stage
 	rep.AnalysisMode = mode
 	finishEarly := func() int {
 		rep.Finalize(false)
@@ -108,8 +110,8 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		lockData, readErr := os.ReadFile(lockPath)
 		if readErr != nil {
 			if os.IsNotExist(readErr) {
-				if opt.frozen {
-					rep.AddFailure("lock", "", "", "未找到锁文件 "+config.LockFileName+"，冻结检查失败；请先显式运行 yofut lock --update")
+				if opt.frozen || opt.release {
+					rep.AddFailure("lock", "", "", "未找到锁文件 "+config.LockFileName+"，冻结/发布检查失败；请先显式运行 yofut lock --update")
 					return finishEarly()
 				}
 				rep.Notice = "未找到锁文件：非冻结检查仅生成本次报告"
@@ -129,7 +131,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			if lock.Schema == config.LockSchemaVersionM6 {
 				strategy = lock.Strategy
 			}
-			expected, eerr := buildExpectedLockM6(plan, lock, strategy, mode)
+			expected, eerr := buildExpectedLockM6(plan, lock, strategy, mode, stageFromOpt(opt))
 			if eerr != nil {
 				rep.AddFailure("lock", "", "", eerr.Error())
 				return finishEarly()
@@ -138,8 +140,9 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 				planOnly := true
 				migration := false
 				for _, d := range diffs {
-					if strings.HasPrefix(d, "[计划待迁移]") || strings.HasPrefix(d, "[计划漂移]") {
-						if strings.HasPrefix(d, "[计划待迁移]") {
+					if strings.HasPrefix(d, "[计划待迁移]") || strings.HasPrefix(d, "[计划漂移]") ||
+						strings.HasPrefix(d, "[阶段待迁移]") || strings.HasPrefix(d, "[阶段漂移]") {
+						if strings.HasPrefix(d, "[计划待迁移]") || strings.HasPrefix(d, "[阶段待迁移]") {
 							migration = true
 						}
 						continue
@@ -148,9 +151,9 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 				}
 				if planOnly && !opt.frozen && !opt.release {
 					if migration {
-						rep.Notice = joinNotice(rep.Notice, "本地分析计划尚未写入锁文件（待迁移）：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
+						rep.Notice = joinNotice(rep.Notice, "本地分析计划或阶段表尚未写入锁文件（待迁移）：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
 					} else {
-						rep.Notice = joinNotice(rep.Notice, "本地分析计划与锁不一致：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
+						rep.Notice = joinNotice(rep.Notice, "本地分析计划或阶段表与锁不一致：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
 					}
 				} else {
 					for _, d := range diffs {
@@ -391,30 +394,66 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 	}
 	normalizeCapabilitiesReport(rep)
 	releaseEligible := false
-	if opt.release && modeType == "check" {
-		releaseEligible = mode != "basic" && opt.project == "" && len(rep.Failures) == 0 && rep.Baseline.Hits == 0
+	if opt.release && modeType == "check" && stage == "release" {
+		eligible := mode != "basic" && opt.project == "" && len(rep.Failures) == 0 && rep.Baseline.Hits == 0
+		if plan.Cfg != nil && lock == nil {
+			eligible = false
+		}
 		for _, tp := range plan.Targets {
 			if !tp.Sel.ReleaseAllowed {
-				releaseEligible = false
+				eligible = false
 			}
 			for _, sr := range tp.Sel.Rules {
 				if sr.Rule.Status != "implemented" {
-					releaseEligible = false
+					eligible = false
 				}
 			}
 		}
 		for _, c := range rep.Coverage {
-			if c.State != "passed" && c.State != "findings" && c.State != "not_applicable" {
-				releaseEligible = false
+			if c.State == "deferred" {
+				eligible = false
 			}
 		}
 		if lock != nil && lock.Schema == config.LockSchemaVersionM6 && lock.Strategy != "exact" {
-			releaseEligible = false
+			eligible = false
 		}
+		for _, d := range rep.Diagnostics {
+			if d.Severity == "forbid" || d.Severity == "error" {
+				eligible = false
+			}
+		}
+		if rep.Baseline.Hits > 0 {
+			rep.AddFailure("coverage", "", "", "发布拒绝：命中基线条目（基线命中不可用于发布资格）")
+			eligible = false
+		}
+		if !eligible && len(rep.Failures) == 0 {
+			hasViolation := false
+			for _, d := range rep.Diagnostics {
+				if d.Severity == "forbid" || d.Severity == "error" {
+					hasViolation = true
+				}
+			}
+			if !hasViolation {
+				rep.AddFailure("coverage", "", "", "发布未满足全部强制证据与覆盖门禁")
+			}
+		}
+		releaseEligible = eligible
 		if !releaseEligible && rep.Notice == "" {
 			rep.Notice = "发布报告未满足全部强制证据要求"
 		}
 	}
+	// 阶段计数：规则与步骤分别统计活动/延期数量。
+	counts := &report.StageCounts{Stage: stage}
+	for _, c := range rep.Coverage {
+		if c.State == "deferred" {
+			counts.RulesDeferred++
+		} else {
+			counts.RulesActive++
+		}
+		counts.StepsActive += c.ActiveSteps
+		counts.StepsDeferred += c.DeferredSteps
+	}
+	rep.StageCounts = counts
 	rep.Finalize(releaseEligible)
 	return outputReport(opt, rep, stdout, stderr)
 }
@@ -673,4 +712,15 @@ func ruleExecutable(r *catalog.Rule) bool {
 		return true
 	}
 	return runner.CheckImplemented(r.Check)
+}
+
+// stageFromOpt 按 M6.3 顺序推导命令阶段：release 优先于 ci，--frozen 不提升阶段。
+func stageFromOpt(opt *cliOptions) string {
+	if opt.release {
+		return "release"
+	}
+	if opt.ci {
+		return "ci"
+	}
+	return "static"
 }

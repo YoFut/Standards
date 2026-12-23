@@ -25,10 +25,11 @@ func opArtifact(step Step, files []string, ctx Context) stepResult {
 		keyField = "case"
 	}
 	deny := argStrings(args, "deny")
-	if ctx.Inputs == nil || ctx.Inputs.Err != "" {
+	approved := ctx.approvedInputs()
+	if approved == nil || approved.Err != "" {
 		msg := "批准输入清单不可用"
-		if ctx.Inputs != nil && ctx.Inputs.Err != "" {
-			msg = ctx.Inputs.Err
+		if approved != nil && approved.Err != "" {
+			msg = approved.Err
 		}
 		for _, c := range step.Cases {
 			res.fail("input_missing", c, msg)
@@ -37,7 +38,7 @@ func opArtifact(step Step, files []string, ctx Context) stepResult {
 	}
 	var inputs []ApprovedInput
 	for _, name := range inputNames {
-		ai, ok := ctx.Inputs.ByName[name]
+		ai, ok := approved.ByName[name]
 		if !ok {
 			for _, c := range step.Cases {
 				res.fail("input_missing", c, "缺少批准输入: "+name)

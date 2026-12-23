@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 
 	standards "github.com/YoFut/Standards"
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/plan"
 	"github.com/YoFut/Standards/internal/runner"
 )
 
@@ -74,12 +76,17 @@ func localSourceLocks(cat *catalog.Catalog) ([]config.LocalSourceLock, error) {
 		if perr != nil {
 			return nil, fmt.Errorf("计算本地分析计划摘要失败（%s）: %w", src.Root, perr)
 		}
+		stagesDigest, serr := localStagesDigest(src, cat)
+		if serr != nil {
+			return nil, fmt.Errorf("计算本地阶段摘要失败（%s）: %w", src.Root, serr)
+		}
 		out = append(out, config.LocalSourceLock{
 			Root:           src.Root,
 			RulesDigest:    rulesDigest,
 			PresetsDigest:  presetsDigest,
 			FixturesDigest: fixturesDigest,
 			PlansDigest:    plansDigest,
+			StagesDigest:   stagesDigest,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
@@ -162,4 +169,30 @@ func localPlansDigest(src catalog.Source) (string, error) {
 		return "", nil
 	}
 	return config.DigestFS(src.FS, "plans")
+}
+
+// localStagesDigest 计算显式阶段表与 schema 2 内联阶段的稳定摘要；无显式阶段返回空。
+func localStagesDigest(src catalog.Source, cat *catalog.Catalog) (string, error) {
+	entries := map[string][]byte{}
+	if data, err := fs.ReadFile(src.FS, "stages.json"); err == nil {
+		entries["stages.json"] = data
+	}
+	if cat != nil {
+		ids := make([]string, 0, len(cat.RuleOrder))
+		for _, id := range cat.RuleOrder {
+			r := cat.Rules[id]
+			if r == nil || r.SourceRoot != src.Root || r.Plan == nil || r.Plan.Schema != 2 {
+				continue
+			}
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			entries["inline/"+id] = []byte(strings.Join(plan.StepStages(cat.Rules[id].Plan), "\n"))
+		}
+	}
+	if len(entries) == 0 {
+		return "", nil
+	}
+	return config.HashEntries(entries), nil
 }

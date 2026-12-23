@@ -186,6 +186,27 @@ func EvaluateParams(ruleID string, params map[string]any) (*Spec, error) {
 	return spec, nil
 }
 
+// Subset 返回仅包含指定活动场景的契约子集；保持期望字段与断言原顺序。
+func (s *Spec) Subset(cases map[string]bool) *Spec {
+	if s == nil {
+		return nil
+	}
+	out := &Spec{RuleID: s.RuleID, CaseSet: map[string]bool{}, ByCase: map[string][]Assertion{}}
+	for _, c := range s.Cases {
+		if cases[c] {
+			out.Cases = append(out.Cases, c)
+			out.CaseSet[c] = true
+		}
+	}
+	for _, a := range s.Assertions {
+		if cases[a.Case] {
+			out.Assertions = append(out.Assertions, a)
+			out.ByCase[a.Case] = append(out.ByCase[a.Case], a)
+		}
+	}
+	return out
+}
+
 // RequiredFields 返回每个场景断言引用的字段集合（含 same/different 右字段）。
 func (s *Spec) RequiredFields() map[string][]string {
 	out := map[string][]string{}

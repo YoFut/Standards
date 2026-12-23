@@ -1517,7 +1517,7 @@ func basicToolNotices(t workspace.Target, sel *catalog.Selection) ([]report.Reso
 }
 
 // buildExpectedLockM6 按共享计划与策略构造期望锁；basic 不探测外部工具。
-func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode string) (*config.Lock, error) {
+func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode, stage string) (*config.Lock, error) {
 	if plan.Cfg == nil {
 		return nil, fmt.Errorf("无配置模式不生成锁文件")
 	}
@@ -1604,7 +1604,7 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 			if err := applyLocalLockFieldsM6(lock, plan); err != nil {
 				return nil, err
 			}
-			if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
+			if err := applyEvidenceDigestLockStage(lock, plan.Root, existing, stage); err != nil {
 				return nil, err
 			}
 			return lock, nil
@@ -1633,7 +1633,7 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 		if err := applyLocalLockFieldsM6(lock, plan); err != nil {
 			return nil, err
 		}
-		if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
+		if err := applyEvidenceDigestLockStage(lock, plan.Root, existing, stage); err != nil {
 			return nil, err
 		}
 		return lock, nil
@@ -1674,10 +1674,21 @@ func buildExpectedLockM6(plan *m6Plan, existing *config.Lock, strategy, mode str
 	if err := applyLocalLockFieldsM6(lock, plan); err != nil {
 		return nil, err
 	}
-	if err := applyEvidenceDigestLock(lock, plan.Root); err != nil {
+	if err := applyEvidenceDigestLockStage(lock, plan.Root, existing, stage); err != nil {
 		return nil, err
 	}
 	return lock, nil
+}
+
+// applyEvidenceDigestLockStage 仅在 release 阶段计算证据目录摘要；日常静态/CI 阶段不枚举证据。
+func applyEvidenceDigestLockStage(lock *config.Lock, root string, existing *config.Lock, stage string) error {
+	if stage != "release" {
+		if existing != nil {
+			lock.EvidenceDigest = existing.EvidenceDigest
+		}
+		return nil
+	}
+	return applyEvidenceDigestLock(lock, root)
 }
 
 // applyEvidenceDigestLock 将工作区 facts 证据目录摘要写入锁；无证据时保持空字段兼容旧锁。
@@ -1764,7 +1775,11 @@ func applyLocalLockFieldsM6(lock *config.Lock, plan *m6Plan) error {
 		if perr != nil {
 			return perr
 		}
-		locks = append(locks, config.LocalSourceLock{Root: src.Root, RulesDigest: rulesDigest, PresetsDigest: presetsDigest, FixturesDigest: fixturesDigest, PlansDigest: plansDigest})
+		stagesDigest, serr := localStagesDigest(src, plan.Cat)
+		if serr != nil {
+			return serr
+		}
+		locks = append(locks, config.LocalSourceLock{Root: src.Root, RulesDigest: rulesDigest, PresetsDigest: presetsDigest, FixturesDigest: fixturesDigest, PlansDigest: plansDigest, StagesDigest: stagesDigest})
 	}
 	sort.Slice(locks, func(i, j int) bool { return locks[i].Root < locks[j].Root })
 	lock.LocalSources = locks

@@ -10,6 +10,8 @@ package trust
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -34,6 +36,8 @@ type ToolApproval struct {
 type CollectorApproval struct {
 	Name   string `json:"name"`
 	Digest string `json:"digest"`
+	// Path 可选：批准时绑定的采集器文件真实路径，验证时复核实际文件摘要。
+	Path string `json:"path,omitempty"`
 }
 
 // File 表示信任审批文件结构。
@@ -241,4 +245,56 @@ func samePath(a, b string) bool {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
+}
+
+// IsApprovedToolDigest 校验名称与摘要已批准且其记录的实际工具文件摘要仍匹配。
+func IsApprovedToolDigest(root, name, digest string) bool {
+	f, err := Load(root)
+	if err != nil {
+		return false
+	}
+	for _, t := range f.Tools {
+		if t.Name != name || t.Digest != digest {
+			continue
+		}
+		if t.Path == "" {
+			return false
+		}
+		actual, derr := digestFileHex(t.Path)
+		if derr != nil {
+			return false
+		}
+		return actual == digest
+	}
+	return false
+}
+
+// IsApprovedCollector 已在下文定义；新增 VerifyCollector 复核可选文件路径。
+func VerifyCollector(root, name, digest string) bool {
+	f, err := Load(root)
+	if err != nil {
+		return false
+	}
+	for _, c := range f.Collectors {
+		if c.Name != name || c.Digest != digest {
+			continue
+		}
+		if c.Path != "" {
+			actual, derr := digestFileHex(c.Path)
+			if derr != nil || actual != digest {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func digestFileHex(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }

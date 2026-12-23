@@ -114,7 +114,7 @@ func runVerifyM6(opt *cliOptions, stdout, stderr io.Writer) int {
 	if lock.Schema == config.LockSchemaVersionM6 {
 		strategy = lock.Strategy
 	}
-	expected, expErr := buildExpectedLockM6(plan, lock, strategy, mode)
+	expected, expErr := buildExpectedLockM6(plan, lock, strategy, mode, stageFromOpt(opt))
 	if expErr != nil {
 		checks = append(checks, checkEntry{Name: "锁文件", OK: false, Detail: expErr.Error()})
 		return outputCheckEntries(opt, checks, stdout, stderr)
@@ -159,7 +159,7 @@ func runLockM6(opt *cliOptions, args []string, stdout, stderr io.Writer) int {
 			strategy = "exact"
 		}
 	}
-	expected, err := buildExpectedLockM6(plan, oldLock, strategy, mode)
+	expected, err := buildExpectedLockM6(plan, oldLock, strategy, mode, "release")
 	if err != nil {
 		return writeCommandError(opt.format, stdout, stderr, err.Error(), 2)
 	}

@@ -30,15 +30,30 @@ type ExtraDiag struct {
 	Message string
 }
 
+// DeferredStep 表示因阶段延期未执行的步骤。
+type DeferredStep struct {
+	Index  int
+	Op     string
+	Cases  []string
+	Stage  string
+	Reason string
+}
+
 // Outcome 表示单个计划的一次执行结果。
 type Outcome struct {
-	Records     []facts.Record
-	Issues      []Issue
-	ExtraDiags  []ExtraDiag
-	Complete    bool
-	Cases       map[string]bool // 已可信求值的场景
-	FailedCases map[string]bool
-	Stats       Stats
+	Records       []facts.Record
+	Issues        []Issue
+	ExtraDiags    []ExtraDiag
+	Complete      bool
+	Cases         map[string]bool // 已可信求值的场景
+	FailedCases   map[string]bool
+	Stats         Stats
+	Stage         string
+	ActiveSteps   int
+	DeferredSteps int
+	Deferred      []DeferredStep
+	AllDeferred   bool
+	ActiveCases   map[string]bool
 }
 
 // Stats 记录本次快照内的分析计数，用于缓存与性能验收。
@@ -64,8 +79,20 @@ type Context struct {
 	SourceDigest  string
 	Cache         *AnalysisCache
 	Inputs        *ApprovedInputs
+	InputsLoad    func() *ApprovedInputs
 	Stats         *Stats
 	EvidenceLoad  func() facts.EvidenceResult
+}
+
+// approvedInputs 惰性读取批准输入清单，仅在活动产物步骤实际需要时访问。
+func (c Context) approvedInputs() *ApprovedInputs {
+	if c.InputsLoad != nil {
+		return c.InputsLoad()
+	}
+	if c.Inputs != nil {
+		return c.Inputs
+	}
+	return &ApprovedInputs{ByName: map[string]ApprovedInput{}}
 }
 
 // ApprovedInput 表示经批准清单绑定的只读输入。
@@ -222,9 +249,17 @@ func within(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-// Execute 执行完整计划；所有步骤独立保存结果并汇总不完整原因。
+// Execute 执行完整计划（等价于 release 阶段）；所有步骤独立保存结果并汇总不完整原因。
 func Execute(p *Plan, ctx Context) Outcome {
-	out := Outcome{Cases: map[string]bool{}, FailedCases: map[string]bool{}}
+	return ExecuteStage(p, ctx, StageRelease)
+}
+
+// ExecuteStage 仅执行指定阶段的活动步骤，并为延期步骤保留延期说明。
+func ExecuteStage(p *Plan, ctx Context, stage string) Outcome {
+	if _, ok := NormalizeStage(stage); !ok {
+		stage = StageRelease
+	}
+	out := Outcome{Cases: map[string]bool{}, FailedCases: map[string]bool{}, Stage: stage, ActiveCases: map[string]bool{}}
 	push := func(code, caseName, op, msg string) {
 		out.Issues = append(out.Issues, Issue{Code: code, Case: caseName, Op: op, Message: msg})
 		if caseName != "" {
@@ -239,7 +274,32 @@ func Execute(p *Plan, ctx Context) Outcome {
 		}
 	}
 	sort.Strings(files)
-	for _, step := range p.Steps {
+	// 先确定活动步骤及活动场景集合；延期步骤不得触发任何读取或求值。
+	activeCases, activeIdx, deferredIdx := ActiveCases(p, stage)
+	out.ActiveCases = activeCases
+	out.ActiveSteps = len(activeIdx)
+	out.DeferredSteps = len(deferredIdx)
+	activeSet := map[int]bool{}
+	for _, i := range activeIdx {
+		activeSet[i] = true
+	}
+	for _, i := range deferredIdx {
+		step := p.Steps[i]
+		out.Deferred = append(out.Deferred, DeferredStep{
+			Index: i, Op: step.Op, Cases: append([]string{}, step.Cases...), Stage: step.Stage,
+			Reason: "步骤阶段 " + step.Stage + " 在当前 " + stage + " 阶段延期",
+		})
+	}
+	if len(activeIdx) == 0 {
+		out.AllDeferred = true
+		out.Complete = true
+		return out
+	}
+	requiredAll := ctx.Spec.RequiredFields()
+	for i, step := range p.Steps {
+		if !activeSet[i] {
+			continue
+		}
 		if ctx.Stats != nil {
 			ctx.Stats.OpExecutions++
 		}
@@ -255,8 +315,11 @@ func Execute(p *Plan, ctx Context) Outcome {
 			out.ExtraDiags = append(out.ExtraDiags, ed)
 		}
 		for _, rec := range res.Records {
-			// 校验步骤完整性与字段集合。
-			req := ctx.Spec.RequiredFields()[rec.Case]
+			// 校验步骤完整性与字段集合（仅活动场景）。
+			if !activeCases[rec.Case] {
+				continue
+			}
+			req := requiredAll[rec.Case]
 			complete := true
 			for _, f := range req {
 				if _, ok := rec.Fields[f]; !ok {
@@ -272,9 +335,12 @@ func Execute(p *Plan, ctx Context) Outcome {
 			out.Records = append(out.Records, rec)
 		}
 	}
-	// 空 cases 补充检查若报告了额外违规，即使断言均通过也应形成命中。
 	out.Complete = len(out.Issues) == 0
+	// 完整性检查只要求该阶段活动的场景；延期场景不产生 scenario_unresolved。
 	for _, c := range ctx.Spec.Cases {
+		if !activeCases[c] {
+			continue
+		}
 		if _, ok := out.FailedCases[c]; ok {
 			out.Complete = false
 			if !out.Cases[c] {

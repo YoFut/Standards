@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -100,13 +101,14 @@ func LoadSources(sources []Source) (*Catalog, error) {
 			c.RuleOrder = append(c.RuleOrder, r.ID)
 		}
 
-		// M6.2：本地来源可附带 plans/<ID>.json；只认同来源、同 ID 的 facts-v1 规则。
+		// M6.2/M6.3：本地来源可附带 plans/<ID>.json 与可选 stages.json。
 		if srcCopy.Kind == "local" {
 			planPaths, perr := fs.Glob(srcCopy.FS, "plans/*.json")
 			if perr != nil {
 				return nil, fmt.Errorf("扫描本地分析计划失败（%s）: %w", srcCopy.Label(), perr)
 			}
 			sort.Strings(planPaths)
+			plansByID := map[string]*plan.Plan{}
 			for _, pp := range planPaths {
 				base := strings.TrimSuffix(path.Base(pp), ".json")
 				rule, ok := c.Rules[base]
@@ -136,6 +138,24 @@ func LoadSources(sources []Source) (*Catalog, error) {
 				rule.Plan = pl
 				rule.PlanPath = srcCopy.DisplayPath(pp)
 				rule.PlanDigest = pl.Digest
+				plansByID[rule.ID] = pl
+			}
+			// 可选 stages.json：严格校验并完整覆盖本来源计划。
+			if stData, serr := fs.ReadFile(srcCopy.FS, "stages.json"); serr == nil {
+				table, terr := plan.ParseStages(stData, srcCopy.DisplayPath("stages.json"))
+				if terr != nil {
+					return nil, terr
+				}
+				if aerr := plan.ApplyStages(table, plansByID, srcCopy.DisplayPath("stages.json")); aerr != nil {
+					return nil, aerr
+				}
+			} else if !os.IsNotExist(errFromFS(serr)) {
+				return nil, fmt.Errorf("%s: 读取 stages.json 失败: %w", srcCopy.Label(), serr)
+			}
+			// 推断尚未显式指定阶段的步骤。
+			manifestKinds := readManifestKinds(srcCopy.FS)
+			for _, pl := range plansByID {
+				plan.InferStages(pl, manifestKinds)
 			}
 		}
 
@@ -236,4 +256,45 @@ func validateLocalID(id string) error {
 		return fmt.Errorf("字段 id 值 %q 占用了公共 YF 前缀", id)
 	}
 	return nil
+}
+
+// errFromFS 将 fs 错误透传给 os.IsNotExist 判断。
+func errFromFS(err error) error {
+	if err == nil {
+		return nil
+	}
+	return err
+}
+
+// readManifestKinds 仅读取批准输入清单的名称与 kind 元数据，不 stat/散列任何输入文件。
+func readManifestKinds(fsys fs.FS) map[string]string {
+	out := map[string]string{}
+	data, err := fs.ReadFile(fsys, "inputs/manifest.json")
+	if err != nil {
+		return out
+	}
+	tree, issues, perr := facts.ParseStrictTree(data, 1<<20, 16)
+	if perr != nil || len(issues) > 0 {
+		return out
+	}
+	obj, ok := tree.(map[string]any)
+	if !ok {
+		return out
+	}
+	arr, ok := obj["inputs"].([]any)
+	if !ok {
+		return out
+	}
+	for _, raw := range arr {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := item["name"].(string)
+		kind, _ := item["kind"].(string)
+		if name != "" && kind != "" {
+			out[name] = kind
+		}
+	}
+	return out
 }

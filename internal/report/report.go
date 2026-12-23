@@ -20,18 +20,32 @@ import (
 
 // Coverage 表示单条规则在某个工程/目标上的覆盖状态。
 type Coverage struct {
-	ID         string `json:"id"`
-	State      string `json:"state"`
-	Files      int    `json:"files"`
-	Reason     string `json:"reason,omitempty"`
-	Project    string `json:"project,omitempty"`
-	Target     string `json:"target,omitempty"`
-	Language   string `json:"language,omitempty"`
-	Engine     string `json:"engine,omitempty"`
-	Evidence   string `json:"evidence,omitempty"`
-	Source     string `json:"source,omitempty"`
-	ReasonCode string `json:"reasonCode,omitempty"`
-	Category   string `json:"category,omitempty"`
+	ID            string           `json:"id"`
+	State         string           `json:"state"`
+	Files         int              `json:"files"`
+	Reason        string           `json:"reason,omitempty"`
+	Project       string           `json:"project,omitempty"`
+	Target        string           `json:"target,omitempty"`
+	Language      string           `json:"language,omitempty"`
+	Engine        string           `json:"engine,omitempty"`
+	Evidence      string           `json:"evidence,omitempty"`
+	Source        string           `json:"source,omitempty"`
+	ReasonCode    string           `json:"reasonCode,omitempty"`
+	Category      string           `json:"category,omitempty"`
+	Stage         string           `json:"stage,omitempty"`
+	ActiveSteps   int              `json:"activeSteps,omitempty"`
+	DeferredSteps int              `json:"deferredSteps,omitempty"`
+	Steps         []PlanStepStatus `json:"steps,omitempty"`
+}
+
+// PlanStepStatus 表示计划规则单步骤在当前阶段的执行状态。
+type PlanStepStatus struct {
+	Index  int      `json:"index"`
+	Op     string   `json:"op"`
+	Cases  []string `json:"cases,omitempty"`
+	Stage  string   `json:"stage"`
+	State  string   `json:"state"`
+	Reason string   `json:"reason,omitempty"`
 }
 
 // Diagnostic 表示一条规则违规诊断，位置从 1 开始，列为 UTF-8 字节位置。
@@ -61,6 +75,7 @@ type Summary struct {
 	Partial         int `json:"partial"`
 	NotRun          int `json:"notRun"`
 	ExecutionFailed int `json:"executionFailed"`
+	Deferred        int `json:"deferred"`
 }
 
 // Tool 表示报告记录的检查工具版本与摘要。
@@ -238,6 +253,8 @@ type Degraded struct {
 type Report struct {
 	Schema          int                    `json:"schema"`
 	Mode            string                 `json:"mode"`
+	Stage           string                 `json:"stage,omitempty"`
+	StageCounts     *StageCounts           `json:"stageCounts,omitempty"`
 	AnalysisMode    string                 `json:"analysisMode,omitempty"`
 	ReleaseEligible bool                   `json:"releaseEligible"`
 	ExitCode        int                    `json:"exitCode"`
@@ -260,6 +277,15 @@ type Report struct {
 	Observations    []ToolchainObservation `json:"observations,omitempty"`
 	Warnings        []ToolWarning          `json:"warnings,omitempty"`
 	Notice          string                 `json:"notice,omitempty"`
+}
+
+// StageCounts 按规则与步骤统计当前阶段活动/延期数量。
+type StageCounts struct {
+	Stage         string `json:"stage,omitempty"`
+	RulesActive   int    `json:"rulesActive"`
+	RulesDeferred int    `json:"rulesDeferred"`
+	StepsActive   int    `json:"stepsActive"`
+	StepsDeferred int    `json:"stepsDeferred"`
 }
 
 // New 创建初始化好空数组的报告对象。
@@ -453,6 +479,8 @@ func (r *Report) Finalize(releaseEligible bool) {
 				} else {
 					category = "not_executed"
 				}
+			case "deferred":
+				category = "deferred"
 			case "skipped", "not_applicable":
 				category = "not_executed"
 			}
@@ -467,6 +495,8 @@ func (r *Report) Finalize(releaseEligible bool) {
 			r.Summary.NotRun++
 		case "execution_failed":
 			r.Summary.ExecutionFailed++
+		case "deferred":
+			r.Summary.Deferred++
 		}
 	}
 	r.Summary.Failures = len(r.Failures)
@@ -478,6 +508,10 @@ func (r *Report) Finalize(releaseEligible bool) {
 		r.ExitCode = 1
 	default:
 		r.ExitCode = 0
+	}
+	// 发布资格与退出码严格一致：退出码非 0 时不得声明可发布。
+	if r.ExitCode != 0 {
+		r.ReleaseEligible = false
 	}
 }
 

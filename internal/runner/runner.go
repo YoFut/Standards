@@ -45,6 +45,8 @@ type Options struct {
 	Rust *RustToolchainSpec
 	// Observer 接收执行过程事件（可为 nil）；事件不改变结果语义。
 	Observer progress.Observer
+	// Stage 是 M6.3 当前检查阶段（static/ci/release）。
+	Stage string
 }
 
 // Result 表示一次检查产生的全部结果。
@@ -593,6 +595,9 @@ func Run(ctx context.Context, opt Options) Result {
 			state, ok := coverageState[sr.Rule.ID]
 			if !ok {
 				problems = append(problems, sr.Rule.ID+" 未执行")
+				continue
+			}
+			if state == "deferred" {
 				continue
 			}
 			switch state {

@@ -31,7 +31,11 @@ type Bindings struct {
 	Project           string
 	Target            string
 	SourceDigest      string
+	PlanDigest        string
+	RequiredScenarios []string
 	CollectorApproved func(name, digest string) bool
+	ToolApproved      func(name, digest string) bool
+	RequireStrong     bool
 }
 
 // EvidenceResult 表示生产证据校验结果。
@@ -192,7 +196,11 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 			}
 			covered[s] = true
 		}
-		for _, c := range spec.Cases {
+		required := spec.Cases
+		if len(b.RequiredScenarios) > 0 {
+			required = b.RequiredScenarios
+		}
+		for _, c := range required {
 			if !covered[c] {
 				res.issue("evidence_missing", "证据未覆盖场景 "+c)
 			}
