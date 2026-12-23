@@ -26,6 +26,7 @@ type engineEvidence struct {
 	HasEvidence   bool
 	AnalysisState string // 可选覆盖：toolchain_mismatch / untrusted / failed
 	Reason        string
+	Coverage      *report.EvidenceCoverage
 }
 
 // ruleGate 表示单条规则的证据判定结果；Verdict 为空表示证据满足，由命中情况决定。
@@ -218,6 +219,31 @@ func evidenceFromEngine(engine string, opt Options, out engineResult) engineEvid
 	// 引擎未记录目标上下文时，按 unknown 处理而不是猜测。
 	if engine == "go.types" {
 		set(factsproto.CapTargetContext, string(factsproto.StatusPartial))
+		if f := out.Facts; f != nil && (f.Coverage.DiscoveredFiles > 0 || len(f.Coverage.Packages) > 0) {
+			cs := func(v string) string { return factsproto.NormalizeStatus(v) }
+			set(factsproto.CapSyntaxAST, cs(f.Capabilities.Syntax))
+			set(factsproto.CapNativeCompileDiagnostics, cs(f.Capabilities.NativeDiagnostics))
+			set(capTypeInformation, cs(f.Capabilities.TypeInformation))
+			set(capResolvedSymbols, cs(f.Capabilities.ResolvedSymbols))
+			set(capResolvedCalls, cs(f.Capabilities.ResolvedCalls))
+			set(factsproto.CapConstantEvaluation, cs(f.Capabilities.ConstantEvaluation))
+			set(factsproto.CapCallGraph, cs(f.Capabilities.CallGraph))
+			set(capDataflow, cs(f.Capabilities.Dataflow))
+			if f.Context.Target != "" || (f.Context.GOOS != "" && f.Context.GOARCH != "") {
+				set(factsproto.CapTargetContext, string(factsproto.StatusComplete))
+			} else {
+				set(factsproto.CapTargetContext, string(factsproto.StatusUnavailable))
+			}
+			ev.Coverage = &report.EvidenceCoverage{
+				DiscoveredFiles: f.Coverage.DiscoveredFiles,
+				AnalyzedFiles:   f.Coverage.AnalyzedFiles,
+				UnknownFiles:    f.Coverage.UnknownFiles,
+			}
+			if f.Capabilities.TypeInformation == string(factsproto.StatusFailed) && ev.AnalysisState == "" {
+				ev.AnalysisState = string(factsproto.StatusFailed)
+				ev.Reason = "Go 语义事实加载失败"
+			}
+		}
 	}
 	fillUnavailable()
 	return ev
@@ -303,6 +329,7 @@ func evaluateRuleGate(r *catalog.Rule, ev engineEvidence, mode, stage string, ha
 	g := ruleGate{
 		Required:      append([]string{}, r.RequiredCapabilities()...),
 		EvidenceLevel: "partial",
+		Coverage:      ev.Coverage,
 	}
 	var missing []string
 	weakest := string(factsproto.StatusComplete)

@@ -214,7 +214,19 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		Version: version, Digest: digest, Source: source,
 	})
 	nativeStart := time.Now()
-	diags, failures := analyzeGoAt(ctx, root, goFiles, rules, goPath)
+	if mismatch, detail := checkGoToolchain(root, version); mismatch {
+		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: detail, ReasonCode: "toolchain_mismatch"})
+		res.Executions = append(res.Executions, report.Execution{
+			Tool: "go", Operation: "typecheck", RequestedMode: mode, ActualMode: "native",
+			ToolVersion: version, ToolDigest: digest, Entry: goPath, Source: source,
+			Files: len(goFiles), StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: 1, ParseStatus: "failed", FailureCode: "toolchain_mismatch", Reason: detail,
+		})
+		return res
+	}
+	toolIdentity := goToolIdentity{Path: goPath, Version: version, Digest: digest, Source: source}
+	diags, failures, goFacts := analyzeGoAt(ctx, root, goFiles, rules, toolIdentity, opt)
+	res.Facts = goFacts
 	res.Diags = append(res.Diags, diags...)
 	res.Failures = append(res.Failures, failures...)
 	res.Evidence = append(res.Evidence, report.Evidence{
@@ -226,6 +238,12 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		ToolVersion: version, ToolDigest: digest, Entry: goPath, Source: source,
 		Files: len(goFiles), StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: 0, ParseStatus: "ok", ValidDiagnostics: len(diags),
+	}
+	if goFacts != nil {
+		exec.Adapter = "go-packages"
+		exec.OutputDigest = goFacts.Digest()
+		exec.ContextDigests = factsContextDigests(goFacts)
+		exec.Capabilities = factsCapabilityMap(goFacts)
 	}
 	if len(failures) > 0 {
 		exec.ExitCode = 1
@@ -530,6 +548,7 @@ func Run(ctx context.Context, opt Options) Result {
 						c.RequiredEvidence = gate.Required
 						c.EvidenceLevel = gate.EvidenceLevel
 						c.AnalysisStatus = "complete"
+						c.EvidenceCoverage = gate.Coverage
 					}
 					addCoverage(c)
 					continue
@@ -543,6 +562,7 @@ func Run(ctx context.Context, opt Options) Result {
 					c.RequiredEvidence = gate.Required
 					c.EvidenceLevel = gate.EvidenceLevel
 					c.AnalysisStatus = "complete"
+					c.EvidenceCoverage = gate.Coverage
 				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
@@ -570,6 +590,7 @@ func Run(ctx context.Context, opt Options) Result {
 					c.RequiredEvidence = gate.Required
 					c.EvidenceLevel = gate.EvidenceLevel
 					c.AnalysisStatus = "complete"
+					c.EvidenceCoverage = gate.Coverage
 				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
