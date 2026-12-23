@@ -42,7 +42,20 @@ go test ./tests -run TestM7 -count=1
 → 通过（M7N03/N04/N05）
 
 go test ./... -count=1
-→ 见提交后全量回归记录（Windows 本机）
+→ 通过（exit 0，Windows 本机，包含既有 M0–M6.3 回归；M7 新增测试随后单独复跑通过）
+```
+
+M7 新增测试在文档/小修复后单独复跑：
+
+```text
+go test ./internal/factsproto -count=1
+→ 通过
+
+go test ./internal/runner -run 'TestGate|TestGo|TestTS|TestParseClang|TestBuild|TestEnrichNative|TestEvidenceFromEngineUses|TestRunExternalAdapter|TestEnvForPolicy|TestDigestMatched|TestRunExternalPolicy|TestAttachExecutionPolicy' -count=1
+→ 通过
+
+go test ./tests -run TestM7 -count=1
+→ 通过
 ```
 
 测试工具版本：Go `go version go1.26.10 windows/amd64`；Node `v24.22.1`（仅用于 `node --check` 校验内嵌适配器脚本）。

@@ -189,6 +189,7 @@ Windows runner 使用默认脚本 `install.ps1 -Version 0.6.3 -NoModifyPath -Ins
   - [本地规则与私有策略](docs/local-policy.md)：`.yofut` 目录、本地规则与来源隔离
 - **参考**
   - [接口约定](docs/interfaces.md)：CLI、JSON 报告、退出码、锁与证据格式
+  - [M7 语义事实与最低证据](docs/m7.md)：规则能力声明、双状态门禁、事实协议、语言适配器与执行隔离
   - [M6.3 分阶段检查迁移](docs/m6.3-migration.md)
   - [兼容矩阵与目标版本](docs/compatibility.md)
   - [规则参考页](docs/rules.generated.md)
