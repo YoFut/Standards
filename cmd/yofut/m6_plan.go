@@ -804,6 +804,9 @@ func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Poli
 	ts := runner.ToolSelection{Name: "go", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
 	if res.Selected == nil {
 		reason := "go 工具不可用: " + firstReasonClause(res.Reason)
+		if extra := conciseGoRejections(entry.Rejections); extra != "" {
+			reason += "；" + extra
+		}
 		if entry.BestCandidate != "" {
 			state := bestStatusLabel(entry.BestStatus)
 			reason += fmt.Sprintf("；候选 %d 个，最佳候选 %s（%s）", entry.CandidateCount, entry.BestCandidate, state)
@@ -1130,6 +1133,30 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 	ts.Rejections = entry.Rejections
 	fillResolutionCounts(&entry, total, eligible, false, "typescript")
 	return ts, entry
+}
+
+// conciseGoRejections 汇总非缓存路径类的拒绝原因（损坏/限制/版本等），控制长度供默认文本展示。
+func conciseGoRejections(rejections []string) string {
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range rejections {
+		if strings.Contains(r, "go-toolchain-cache") || strings.Contains(r, "toolchain@") {
+			continue
+		}
+		r = strings.TrimSpace(r)
+		if r == "" || seen[r] {
+			continue
+		}
+		seen[r] = true
+		if len([]rune(r)) > 140 {
+			r = string([]rune(r)[:140]) + "…"
+		}
+		out = append(out, r)
+		if len(out) >= 2 {
+			break
+		}
+	}
+	return strings.Join(out, "；")
 }
 
 // firstReasonClause 去掉 compat.Select 拼接的逐候选拒绝明细，仅保留结论句。
