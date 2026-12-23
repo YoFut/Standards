@@ -332,6 +332,7 @@ type LocalTSCandidate struct {
 	RuntimeDigest  string
 	Format         string
 	Source         string
+	ProjectDir     string // 子工程相对目录（根目录为空）
 	Reason         string
 	Rejections     []string
 }
@@ -371,6 +372,49 @@ func DiscoverLocalTypeScript(workspaceRoot, projectRoot string) LocalTSCandidate
 			break
 		}
 		cur = parent
+	}
+	// 根目录未直接安装时，定位实际子工程（如带独立 package.json 的前端子目录）。
+	var subDirs []string
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if depth > 2 {
+			return
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if name == "node_modules" || name == ".git" || name == "vendor" || name == "dist" || name == "build" || name == "target" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			child := filepath.Join(dir, name)
+			if st, serr := os.Stat(filepath.Join(child, "package.json")); serr == nil && st.Mode().IsRegular() {
+				if _, lerr := os.Lstat(filepath.Join(child, "node_modules", "typescript")); lerr == nil {
+					subDirs = append(subDirs, child)
+				}
+			}
+			walk(child, depth+1)
+		}
+	}
+	walk(projAbs, 1)
+	sort.Strings(subDirs)
+	for _, sub := range subDirs {
+		pkgDir := filepath.Join(sub, "node_modules", "typescript")
+		cand := inspectLocalTS(workspaceRoot, rootReal, pkgDir)
+		if cand.Found {
+			cand.ProjectDir = relSlash(projAbs, sub)
+			label := relSlash(rootAbs, pkgDir)
+			if !pathInside(rootAbs, sub) {
+				continue
+			}
+			cand.Source = "local:" + label
+			return cand
+		}
 	}
 	return LocalTSCandidate{}
 }

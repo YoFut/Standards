@@ -122,6 +122,8 @@ type ResolutionEntry struct {
 	CandidateCount int    `json:"candidateCount,omitempty"`
 	EligibleCount  int    `json:"eligibleCount,omitempty"`
 	RejectedCount  int    `json:"rejectedCount,omitempty"`
+	BestCandidate  string `json:"bestCandidate,omitempty"`
+	BestStatus     string `json:"bestStatus,omitempty"`
 	NextStep       string `json:"nextStep,omitempty"`
 }
 
@@ -167,6 +169,7 @@ type Counters struct {
 type Execution struct {
 	Project          string   `json:"project,omitempty"`
 	Target           string   `json:"target,omitempty"`
+	Rule             string   `json:"rule,omitempty"`
 	Tool             string   `json:"tool"`
 	Operation        string   `json:"operation"`
 	RequestedMode    string   `json:"requestedMode,omitempty"`
@@ -538,7 +541,7 @@ func (r *Report) dedupe() {
 	seenExec := map[string]bool{}
 	execs := make([]Execution, 0, len(r.Executions))
 	for _, e := range r.Executions {
-		key := strings.Join([]string{e.Project, e.Target, e.Tool, e.Operation, e.ActualMode, e.ToolVersion, e.ToolDigest, e.Entry, e.ParseStatus, fmt.Sprint(e.ExitCode), fmt.Sprint(e.ValidDiagnostics)}, "|")
+		key := strings.Join([]string{e.Project, e.Target, e.Rule, e.Tool, e.Operation, e.ActualMode, e.ToolVersion, e.ToolDigest, e.Entry, e.ParseStatus, fmt.Sprint(e.ExitCode), fmt.Sprint(e.ValidDiagnostics)}, "|")
 		if seenExec[key] {
 			continue
 		}

@@ -786,12 +786,27 @@ func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Poli
 	entry.Rejections = append(entry.Rejections, res.Rejections...)
 	entry.Candidates = candNote
 	eligible := countEligibleCandidates(cands, min, pol)
+	if res.Selected != nil {
+		entry.BestCandidate = res.Selected.Version.String()
+		entry.BestStatus = "selected"
+	} else if best := pickBestCandidate(cands, min, pol); best != nil {
+		entry.BestCandidate = best.Version.String()
+		switch {
+		case !best.Approved:
+			entry.BestStatus = "unapproved"
+		case min != nil && best.Version.Compare(*min) < 0:
+			entry.BestStatus = "version_too_low"
+		default:
+			entry.BestStatus = "rejected"
+		}
+	}
 	fillResolutionCounts(&entry, len(disc.Candidates)+len(disc.Rejections), eligible, res.Selected != nil, "go")
 	ts := runner.ToolSelection{Name: "go", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
 	if res.Selected == nil {
-		reason := "go 工具不可用: " + res.Reason
-		if len(rej) > 0 && !strings.Contains(reason, "未授权") {
-			reason = reason + "；" + strings.Join(rej, "；")
+		reason := "go 工具不可用: " + firstReasonClause(res.Reason)
+		if entry.BestCandidate != "" {
+			state := bestStatusLabel(entry.BestStatus)
+			reason += fmt.Sprintf("；候选 %d 个，最佳候选 %s（%s）", entry.CandidateCount, entry.BestCandidate, state)
 		}
 		ts.Available = false
 		ts.Reason = reason
@@ -818,6 +833,69 @@ func resolveGoTool(root string, t workspace.Target, req toolReq, pol compat.Poli
 	entry.Digest = sel.Digest
 	entry.Source = sel.Source
 	return ts, entry
+}
+
+// pickBestCandidate 从候选中选择最佳版本（优先满足最低版本与策略，其次版本高者）。
+func pickBestCandidate(cands []compat.Candidate, min *compat.Version, pol compat.Policy) *compat.Candidate {
+	var best *compat.Candidate
+	for i := range cands {
+		c := &cands[i]
+		if c.Version.Major == 0 && c.Version.Minor == 0 && c.Version.Patch == 0 {
+			continue
+		}
+		if best == nil {
+			best = c
+			continue
+		}
+		bestOK := candidateMeetsConstraints(*best, min, pol)
+		curOK := candidateMeetsConstraints(*c, min, pol)
+		if curOK != bestOK {
+			if curOK {
+				best = c
+			}
+			continue
+		}
+		if cmp := c.Version.Compare(best.Version); cmp > 0 {
+			best = c
+		} else if cmp == 0 && c.Approved && !best.Approved {
+			best = c
+		}
+	}
+	return best
+}
+
+func candidateMeetsConstraints(c compat.Candidate, min *compat.Version, pol compat.Policy) bool {
+	if c.PreRewind {
+		return false
+	}
+	if min != nil && c.Version.Compare(*min) < 0 {
+		return false
+	}
+	if pol.Kind != compat.PolicyAuto && !pol.Match(c.Version) {
+		return false
+	}
+	return true
+}
+
+func bestStatusLabel(status string) string {
+	switch status {
+	case "selected":
+		return "已选"
+	case "unapproved":
+		return "未批准"
+	case "version_too_low":
+		return "低于项目最低版本"
+	case "version_rejected":
+		return "不满足版本策略"
+	case "runtime_missing":
+		return "缺运行时"
+	case "version_mismatch":
+		return "版本不符"
+	case "local_invalid":
+		return "本地入口无效"
+	default:
+		return "不可用"
+	}
 }
 
 // countEligibleCandidates 统计满足已批准、最低版本与策略约束的候选数。
@@ -855,9 +933,9 @@ func fillResolutionCounts(entry *report.ResolutionEntry, total, eligible int, se
 		}
 		return
 	}
-	hasUnapproved := false
-	hasRuntime := false
-	hasVersion := false
+	hasUnapproved := entry.BestStatus == "unapproved"
+	hasRuntime := entry.BestStatus == "runtime_missing"
+	hasVersion := entry.BestStatus == "version_too_low" || entry.BestStatus == "version_rejected" || entry.BestStatus == "version_mismatch"
 	for _, r := range entry.Rejections {
 		if strings.Contains(r, "未批准") || strings.Contains(r, "未授权") {
 			hasUnapproved = true
@@ -871,9 +949,9 @@ func fillResolutionCounts(entry *report.ResolutionEntry, total, eligible int, se
 	}
 	switch {
 	case hasUnapproved:
-		entry.NextStep = "确认来源后在隔离环境运行 yofut trust approve-tool " + tool + " <路径>"
+		entry.NextStep = "隔离环境运行 yofut trust approve-tool " + tool + " <最佳候选真实路径，--verbose 查看>"
 	case hasRuntime:
-		entry.NextStep = "安装或批准所需运行时后重新运行"
+		entry.NextStep = "安装或批准所需 node 运行时后重新运行"
 	case hasVersion:
 		entry.NextStep = "安装满足项目版本约束的工具或显式配置精确工具链"
 	default:
@@ -888,8 +966,16 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 	var candNote []string
 	localByPath := map[string]runner.LocalTSCandidate{}
 	local := runner.DiscoverLocalTypeScript(root, t.AbsRoot)
+	localVersion := ""
 	if local.Found {
-		label := fmt.Sprintf("local %s %s", local.EntryPath, local.PackageVersion)
+		localVersion = local.PackageVersion
+		if localVersion == "" && (local.Version.Major != 0 || local.Version.Minor != 0 || local.Version.Patch != 0) {
+			localVersion = local.Version.String()
+		}
+		label := fmt.Sprintf("local %s %s", local.EntryPath, localVersion)
+		if local.ProjectDir != "" {
+			label = fmt.Sprintf("local subproject %s %s %s", local.ProjectDir, local.EntryPath, localVersion)
+		}
 		if !local.Usable {
 			label += "（未批准/不可用: " + local.Reason + "）"
 		}
@@ -904,14 +990,20 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 			localByPath[local.EntryPath] = local
 		}
 	}
+	pathFound := false
 	if pathCand, pathRej := runner.ProbePathTypeScript(root); pathRej != "" {
 		rej = append(rej, pathRej)
 	} else if pathCand != nil {
+		pathFound = true
 		cands = append(cands, *pathCand)
 		candNote = append(candNote, fmt.Sprintf("system PATH %s %s", pathCand.Path, pathCand.Version.String()))
 	}
 	// 项目 package.json 约束不能被本地或全局版本悄悄替换。
-	if maj, minor, exact, ok := runner.TSProjectConstraint(t.AbsRoot); ok {
+	constraintDir := t.AbsRoot
+	if local.Found && local.ProjectDir != "" {
+		constraintDir = filepath.Join(t.AbsRoot, filepath.FromSlash(local.ProjectDir))
+	}
+	if maj, minor, exact, ok := runner.TSProjectConstraint(constraintDir); ok {
 		kept := make([]compat.Candidate, 0, len(cands))
 		for _, c := range cands {
 			compatible := true
@@ -938,74 +1030,136 @@ func resolveTypeScriptTool(root string, t workspace.Target, req toolReq, pol com
 	res := compat.Select("typescript", pol, req.Min, cands)
 	entry.Rejections = append(append([]string{}, rej...), res.Rejections...)
 	entry.Candidates = candNote
-	tsTotal := len(cands) + len(rej) + len(res.Rejections)
+	total := 0
 	if local.Found {
-		tsTotal++
+		total++
 	}
-	fillResolutionCounts(&entry, tsTotal, countEligibleCandidates(cands, req.Min, pol), res.Selected != nil, "typescript")
+	if pathFound {
+		total++
+	}
+	eligible := countEligibleCandidates(cands, req.Min, pol)
 	ts := runner.ToolSelection{Name: "typescript", Policy: pol.Canonical(), Required: req.Required, Capabilities: req.Capabilities}
-	if res.Selected == nil {
-		reason := res.Reason
-		if len(rej) > 0 {
-			reason = reason + "；" + strings.Join(rej, "；")
-		}
-		ts.Available = false
-		ts.Reason = reason
-		ts.Rejections = entry.Rejections
-		if local.Found && !local.Usable {
-			switch {
-			case strings.Contains(local.Reason, "未批准"):
-				entry.Status = "unapproved_candidate"
-			case strings.Contains(local.Reason, "node") || strings.Contains(local.Reason, "运行时"):
-				entry.Status = "runtime_missing"
-			case strings.Contains(local.Reason, "不一致"):
-				entry.Status = "version_mismatch"
-			default:
-				entry.Status = "local_invalid"
-			}
-			entry.Reason = local.Reason
-			if entry.Reason == "" {
-				entry.Reason = reason
-			}
-			if ts.Reason == "" || !strings.Contains(ts.Reason, local.Reason) {
-				ts.Reason = entry.Reason
-			}
-		} else if len(rej) > 0 || len(cands) > 0 {
-			entry.Status = "version_conflict"
-			entry.Reason = reason
+	if res.Selected != nil {
+		sel := res.Selected
+		ts.Path = sel.Path
+		ts.Version = sel.Raw
+		ts.Digest = sel.Digest
+		ts.Source = sel.Source
+		ts.Selected = sel.Version.String()
+		ts.Available = true
+		ts.Approved = true
+		ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
+		if lc, ok := localByPath[sel.Path]; ok {
+			ts.Local = true
+			ts.TrustedLocal = true
+			ts.RuntimePath = lc.RuntimePath
+			ts.RuntimeVersion = lc.RuntimeVersion
+			ts.RuntimeDigest = lc.RuntimeDigest
+			ts.EntryKind = lc.EntryKind
+			ts.Format = lc.Format
+			ts.Source = lc.Source
 		} else {
-			entry.Status = "unavailable"
-			entry.Reason = reason
+			ts.Source = "system PATH"
 		}
+		entry.Status = "selected"
+		entry.Selected = sel.Version.String()
+		entry.Version = sel.Raw
+		entry.Digest = sel.Digest
+		entry.Source = ts.Source
+		entry.BestCandidate = sel.Version.String()
+		entry.BestStatus = "selected"
+		fillResolutionCounts(&entry, total, eligible, true, "typescript")
 		return ts, entry
 	}
-	sel := res.Selected
-	ts.Path = sel.Path
-	ts.Version = sel.Raw
-	ts.Digest = sel.Digest
-	ts.Source = sel.Source
-	ts.Selected = sel.Version.String()
-	ts.Available = true
-	ts.Approved = true
-	ts.Platform = runtime.GOOS + "/" + runtime.GOARCH
-	if lc, ok := localByPath[sel.Path]; ok {
-		ts.Local = true
-		ts.TrustedLocal = true
-		ts.RuntimePath = lc.RuntimePath
-		ts.RuntimeVersion = lc.RuntimeVersion
-		ts.RuntimeDigest = lc.RuntimeDigest
-		ts.EntryKind = lc.EntryKind
-		ts.Format = lc.Format
-		ts.Source = lc.Source
+	// 未选中：确定最佳候选与具体根因。
+	if local.Found {
+		entry.BestCandidate = localVersion
+		switch {
+		case !local.Usable && strings.Contains(local.Reason, "未批准"):
+			entry.Status = "unapproved_candidate"
+			entry.BestStatus = "unapproved"
+			entry.Reason = fmt.Sprintf("本地 TypeScript %s 候选未批准（需隔离环境 trust approve-tool typescript 批准真实入口与摘要）", localVersion)
+			if local.ProjectDir != "" {
+				entry.Reason = fmt.Sprintf("子工程 %s 的本地 TypeScript %s 候选未批准（需隔离环境 trust approve-tool typescript 批准真实入口与摘要）", local.ProjectDir, localVersion)
+			}
+			ts.Reason = entry.Reason
+		case !local.Usable && strings.Contains(local.Reason, "包装器") || !local.Usable && strings.Contains(local.Reason, "入口") && !strings.Contains(local.Reason, "需要 node"):
+			entry.Status = "local_invalid"
+			entry.BestStatus = "local_invalid"
+			entry.Reason = local.Reason
+			ts.Reason = entry.Reason
+		case !local.Usable && (strings.Contains(local.Reason, "需要 node") || strings.Contains(local.Reason, "未找到 node") || strings.Contains(local.Reason, "运行时")):
+			entry.Status = "runtime_missing"
+			entry.BestStatus = "runtime_missing"
+			entry.Reason = fmt.Sprintf("本地 TypeScript %s 需要 node 运行时，但 PATH 未找到 node", localVersion)
+			if local.ProjectDir != "" {
+				entry.Reason = fmt.Sprintf("子工程 %s 的本地 TypeScript %s 需要 node 运行时，但 PATH 未找到 node", local.ProjectDir, localVersion)
+			}
+			ts.Reason = entry.Reason
+		case !local.Usable && strings.Contains(local.Reason, "不一致"):
+			entry.Status = "version_mismatch"
+			entry.BestStatus = "version_mismatch"
+			entry.Reason = local.Reason
+			ts.Reason = entry.Reason
+		case !local.Usable:
+			entry.Status = "local_invalid"
+			entry.BestStatus = "local_invalid"
+			entry.Reason = local.Reason
+			ts.Reason = entry.Reason
+		default:
+			entry.Status = "version_conflict"
+			entry.BestStatus = "version_rejected"
+			entry.Reason = tsConflictReason(firstReasonClause(res.Reason), rej, total, localVersion)
+			ts.Reason = entry.Reason
+		}
+	} else if len(rej) > 0 || len(cands) > 0 {
+		if pathFound && entry.BestCandidate == "" {
+			entry.BestCandidate = ""
+		}
+		entry.Status = "version_conflict"
+		entry.BestStatus = "rejected"
+		entry.Reason = tsConflictReason(firstReasonClause(res.Reason), rej, total, "")
+		ts.Reason = entry.Reason
 	} else {
-		ts.Source = "system PATH"
+		entry.Status = "unavailable"
+		entry.BestStatus = "unavailable"
+		entry.Reason = firstReasonClause(res.Reason)
+		ts.Reason = entry.Reason
 	}
-	entry.Status = "selected"
-	entry.Selected = sel.Version.String()
-	entry.Version = sel.Raw
-	entry.Digest = sel.Digest
-	entry.Source = ts.Source
+	ts.Available = false
+	ts.Rejections = entry.Rejections
+	fillResolutionCounts(&entry, total, eligible, false, "typescript")
 	return ts, entry
+}
+
+// firstReasonClause 去掉 compat.Select 拼接的逐候选拒绝明细，仅保留结论句。
+func firstReasonClause(reason string) string {
+	if i := strings.Index(reason, "；"); i > 0 {
+		return reason[:i]
+	}
+	return reason
+}
+
+// tsConflictReason 生成不含完整路径列表的 TypeScript 候选冲突摘要。
+func tsConflictReason(base string, rejections []string, total int, best string) string {
+	reason := base
+	for _, r := range rejections {
+		if strings.Contains(r, "不兼容") || strings.Contains(r, "项目固定") || strings.Contains(r, "版本") {
+			short := r
+			if i := strings.Index(short, ":"); i > 0 && i+2 < len(short) && (short[i+1] == '\\' || short[i+1] == '/') {
+				short = short[:i]
+			}
+			if len(short) > 120 {
+				short = short[:120]
+			}
+			reason += "；" + short
+			break
+		}
+	}
+	if best != "" {
+		reason += fmt.Sprintf("；候选 %d 个，最佳候选 %s", total, best)
+	}
+	return reason
 }
 
 // resolvePIOGCC 为 PlatformIO 工程发现并选择目标交叉编译器，未批准候选只报告不执行。

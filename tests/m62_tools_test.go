@@ -24,8 +24,8 @@ func TestY01GoCandidateGroupingAndNoUnapprovedLaunch(t *testing.T) {
 	copyFile(t, oldGo, filepath.Join(pathDir, filepath.Base(oldGo)))
 	marker := filepath.Join(t.TempDir(), "unapproved-ran")
 	var chosen string
-	for i := 0; i < 15; i++ {
-		v := fmt.Sprintf("1.26.%d", i)
+	versions := []string{"1.26.0", "1.26.1", "1.26.2", "1.26.3", "1.26.4", "1.26.5", "1.26.6", "1.26.7", "1.26.8", "1.26.9", "1.26.10", "1.26.11", "1.25.0", "1.25.1", "1.25.2"}
+	for _, v := range versions {
 		m := ""
 		if v != "1.26.11" {
 			m = marker + "." + v
@@ -67,6 +67,24 @@ func TestY01GoCandidateGroupingAndNoUnapprovedLaunch(t *testing.T) {
 	}
 	if !strings.Contains(res.Stdout, "候选") || !strings.Contains(res.Stdout, "1.26.11") {
 		t.Fatalf("默认文本应展示最佳候选与候选汇总:\n%s", res.Stdout)
+	}
+	if strings.Contains(res.Stdout+res.Stderr, "toolchain@v0.0.1-go1.26.10") {
+		t.Fatalf("默认输出不应展开逐个候选绝对路径:\n%s", res.Stdout+res.Stderr)
+	}
+	resVerbose := runYofutEnv(t, dir, env, "check", "--mode", "auto", "--format", "text", "--verbose", "--progress", "none", "--root", dir)
+	if !strings.Contains(resVerbose.Stdout, "toolchain@v0.0.1-go1.26.10") {
+		t.Fatalf("verbose 应保留完整拒绝明细:\n%s", resVerbose.Stdout)
+	}
+	// 未批准任何缓存候选时仍应展示最佳候选与下一步，且不执行、不展开路径。
+	if err := os.Remove(filepath.Join(dir, ".yofut.trust.json")); err != nil {
+		t.Fatal(err)
+	}
+	res = runYofutEnv(t, dir, env, "check", "--mode", "auto", "--format", "text", "--progress", "plain", "--root", dir)
+	if !strings.Contains(res.Stdout+res.Stderr, "最佳候选 1.26.11") || !strings.Contains(res.Stdout+res.Stderr, "未批准") {
+		t.Fatalf("未批准场景应展示最佳候选与未批准状态:\n%s\n%s", res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout+res.Stderr, "toolchain@v0.0.1-go1.26.10") {
+		t.Fatalf("未批准场景默认输出不应展开逐个候选绝对路径:\n%s\n%s", res.Stdout, res.Stderr)
 	}
 }
 
@@ -160,6 +178,18 @@ func TestY02TypeScriptCandidateReasons(t *testing.T) {
 	tsE := findResolution61(rep, "typescript")
 	if tsE.Status != "unapproved_candidate" {
 		t.Fatalf("pnpm 真实链接应被发现为本地候选: %+v", tsE)
+	}
+	// 6) 子工程实际定位：根目录无 package.json/node_modules，web/ 下独立包应被识别。
+	dirF := t.TempDir()
+	writeFile(t, dirF, ".yofut.toml", "schema = 1\nextends = [\"typescript\"]\n\n[project]\nname = \"f\"\ninclude = [\"web/**/*.ts\"]\nexclude = []\n")
+	writeFile(t, dirF, "web/package.json", `{"name":"web","devDependencies":{"typescript":"~7.0.2"}}`)
+	writeFile(t, dirF, "web/app.ts", "export const n: number = 1;\n")
+	writeFakeLocalTS(t, dirF+"/web", "7.0.2", "", "")
+	res = runYofutEnv(t, dirF, envNode, "check", "--mode", "native", "--format", "json", "--root", dirF)
+	rep = parseM61(t, res.Stdout)
+	tsF := findResolution61(rep, "typescript")
+	if tsF.Status != "unapproved_candidate" || !strings.Contains(tsF.Reason, "子工程 web") || tsF.BestCandidate != "7.0.2" {
+		t.Fatalf("应定位并报告子工程 web 的 TypeScript 7.0.2 未批准候选: %+v", tsF)
 	}
 }
 
@@ -267,6 +297,12 @@ assertions_json = '''[{"case":"offline","field":"expected","op":"same","value":"
 	}
 	if !strings.Contains(res.Stdout, "22 条规则缺失证据") {
 		t.Fatalf("最终文本应将缺失证据汇总为一组:\n%s", res.Stdout)
+	}
+	if strings.Count(res.Stdout, "facts.v1/plan") != 1 {
+		t.Fatalf("默认文本执行证据应将 facts 计划按组聚合一次:\n%s", res.Stdout)
+	}
+	if !strings.Contains(res.Stdout, "22 规则") {
+		t.Fatalf("执行证据分组应体现规则数量:\n%s", res.Stdout)
 	}
 }
 

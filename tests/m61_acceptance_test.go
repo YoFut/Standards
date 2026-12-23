@@ -327,18 +327,24 @@ func copyFile(t *testing.T, src, dst string) {
 }
 
 type m61Resolution struct {
-	Target      string   `json:"target"`
-	Tool        string   `json:"tool"`
-	Requirement string   `json:"requirement"`
-	Policy      string   `json:"policy"`
-	Selected    string   `json:"selected"`
-	Version     string   `json:"version"`
-	Digest      string   `json:"digest"`
-	Source      string   `json:"source"`
-	Status      string   `json:"status"`
-	Reason      string   `json:"reason"`
-	Rejections  []string `json:"rejections"`
-	Candidates  []string `json:"candidates"`
+	Target         string   `json:"target"`
+	Tool           string   `json:"tool"`
+	Requirement    string   `json:"requirement"`
+	Policy         string   `json:"policy"`
+	Selected       string   `json:"selected"`
+	Version        string   `json:"version"`
+	Digest         string   `json:"digest"`
+	Source         string   `json:"source"`
+	Status         string   `json:"status"`
+	Reason         string   `json:"reason"`
+	Rejections     []string `json:"rejections"`
+	Candidates     []string `json:"candidates"`
+	BestCandidate  string   `json:"bestCandidate"`
+	BestStatus     string   `json:"bestStatus"`
+	NextStep       string   `json:"nextStep"`
+	CandidateCount int      `json:"candidateCount"`
+	EligibleCount  int      `json:"eligibleCount"`
+	RejectedCount  int      `json:"rejectedCount"`
 }
 
 func findResolution61(rep m61Report, tool string) m61Resolution {
