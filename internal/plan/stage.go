@@ -47,11 +47,18 @@ func StepActive(step Step, stage string) bool {
 	return StageRank(step.Stage) > 0 && StageRank(step.Stage) <= StageRank(stage)
 }
 
-// StageParser 表示 stages.json 的严格解析结果。
+// StageEntry 表示阶段表中的一条步骤声明，须与计划步骤逐项一致。
+type StageEntry struct {
+	Op    string
+	Cases []string
+	Stage string
+}
+
+// StageTable 表示 stages.json 的严格解析结果。
 type StageTable struct {
 	Schema int
-	// Rules 按规则 ID 保存与计划 steps 严格对齐的阶段。
-	Rules map[string][]string
+	// Rules 按规则 ID 保存与计划 steps 严格对齐的步骤声明。
+	Rules map[string][]StageEntry
 }
 
 // ParseStages 严格解析 stages.json；重复键、未知字段、未知阶段与错型均拒绝。
@@ -81,7 +88,7 @@ func ParseStages(data []byte, source string) (*StageTable, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: stages.json 缺少 rules 对象", source)
 	}
-	out := &StageTable{Schema: 1, Rules: map[string][]string{}}
+	out := &StageTable{Schema: 1, Rules: map[string][]StageEntry{}}
 	ids := make([]string, 0, len(rawRules))
 	for id := range rawRules {
 		ids = append(ids, id)
@@ -92,7 +99,7 @@ func ParseStages(data []byte, source string) (*StageTable, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: stages.json rules.%s 必须为数组", source, id)
 		}
-		entries := make([]string, 0, len(arr))
+		entries := make([]StageEntry, 0, len(arr))
 		for i, raw := range arr {
 			item, ok := raw.(map[string]any)
 			if !ok {
@@ -130,9 +137,7 @@ func ParseStages(data []byte, source string) (*StageTable, error) {
 			if _, ok := NormalizeStage(st); !ok {
 				return nil, fmt.Errorf("%s: stages.json rules.%s[%d].stage=%q 未知阶段（仅 static/ci/release）", source, id, i, st)
 			}
-			entries = append(entries, st)
-			_ = op
-			_ = cases
+			entries = append(entries, StageEntry{Op: op, Cases: cases, Stage: st})
 		}
 		out.Rules[id] = entries
 	}
@@ -167,11 +172,17 @@ func ApplyStages(table *StageTable, plans map[string]*Plan, source string) error
 		if len(entries) != len(pl.Steps) {
 			return fmt.Errorf("%s: stages.json 规则 %q 步骤数 %d 与计划 %d 不一致", source, id, len(entries), len(pl.Steps))
 		}
-		for i, st := range entries {
-			if _, ok := NormalizeStage(st); !ok {
-				return fmt.Errorf("%s: stages.json 规则 %q 第 %d 步阶段 %q 未知", source, id, i, st)
+		for i, ent := range entries {
+			if _, ok := NormalizeStage(ent.Stage); !ok {
+				return fmt.Errorf("%s: stages.json 规则 %q 第 %d 步阶段 %q 未知", source, id, i, ent.Stage)
 			}
-			pl.Steps[i].Stage = st
+			if ent.Op != pl.Steps[i].Op {
+				return fmt.Errorf("%s: stages.json 规则 %q 第 %d 步操作 %q 与计划 %q 不一致", source, id, i, ent.Op, pl.Steps[i].Op)
+			}
+			if strings.Join(ent.Cases, "\x00") != strings.Join(pl.Steps[i].Cases, "\x00") {
+				return fmt.Errorf("%s: stages.json 规则 %q 第 %d 步场景与计划不一致", source, id, i)
+			}
+			pl.Steps[i].Stage = ent.Stage
 		}
 	}
 	return nil
@@ -288,4 +299,25 @@ func EvidenceStepActive(pl *Plan, stage string) bool {
 		}
 	}
 	return false
+}
+
+// ActiveEvidenceScenarios 返回当前阶段活动的 evidence.bound 步骤覆盖场景。
+func ActiveEvidenceScenarios(pl *Plan, stage string) []string {
+	if pl == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, step := range pl.Steps {
+		if step.Op != "evidence.bound" || !StepActive(step, stage) {
+			continue
+		}
+		for _, c := range step.Cases {
+			if !seen[c] {
+				seen[c] = true
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }

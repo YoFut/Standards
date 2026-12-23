@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/YoFut/Standards/internal/facts"
 )
@@ -104,15 +105,29 @@ type ApprovedInput struct {
 	Kind   string
 }
 
-// ApprovedInputs 表示一套已校验的批准输入。
-type ApprovedInputs struct {
-	ByName map[string]ApprovedInput
-	Err    string
+// approvedEntry 是清单中的输入元数据，不触碰输入文件本身。
+type approvedEntry struct {
+	Name   string
+	Path   string
+	Digest string
+	Kind   string
 }
 
-// LoadApprovedInputs 读取 <policyRoot>/inputs/manifest.json 并校验路径与摘要。
+// ApprovedInputs 表示一套批准的输入清单；按名称惰性解析与校验。
+type ApprovedInputs struct {
+	Root          string
+	WorkspaceRoot string
+	RootReal      string
+	Entries       map[string]approvedEntry
+	ByName        map[string]ApprovedInput
+	Err           string
+	errors        map[string][2]string
+	mu            sync.Mutex
+}
+
+// LoadApprovedInputs 读取 <policyRoot>/inputs/manifest.json 并校验清单结构；不读取输入文件。
 func LoadApprovedInputs(policyRoot, workspaceRoot string) *ApprovedInputs {
-	out := &ApprovedInputs{ByName: map[string]ApprovedInput{}}
+	out := &ApprovedInputs{WorkspaceRoot: workspaceRoot, Entries: map[string]approvedEntry{}, ByName: map[string]ApprovedInput{}, errors: map[string][2]string{}}
 	if policyRoot == "" {
 		return out
 	}
@@ -169,6 +184,7 @@ func LoadApprovedInputs(policyRoot, workspaceRoot string) *ApprovedInputs {
 	if err != nil {
 		rootReal = workspaceRoot
 	}
+	out.RootReal = rootReal
 	for i, raw := range rawInputs {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -190,7 +206,7 @@ func LoadApprovedInputs(policyRoot, workspaceRoot string) *ApprovedInputs {
 			out.Err = fmt.Sprintf("输入清单 inputs[%d] 字段不完整", i)
 			return out
 		}
-		if _, dup := out.ByName[name]; dup {
+		if _, dup := out.Entries[name]; dup {
 			out.Err = "输入清单含重复名称: " + name
 			return out
 		}
@@ -202,43 +218,65 @@ func LoadApprovedInputs(policyRoot, workspaceRoot string) *ApprovedInputs {
 			out.Err = fmt.Sprintf("输入清单 %s 路径不能含通配符", name)
 			return out
 		}
-		abs, aerr := filepath.Abs(filepath.Join(workspaceRoot, filepath.FromSlash(relPath)))
-		if aerr != nil {
-			out.Err = "解析输入路径失败: " + name
-			return out
-		}
-		real, rerr := filepath.EvalSymlinks(abs)
-		if rerr != nil {
-			out.Err = fmt.Sprintf("输入 %s 不存在或不可读: %s", name, relPath)
-			return out
-		}
-		if !within(rootReal, real) {
-			out.Err = fmt.Sprintf("输入 %s 链接越出工作区", name)
-			return out
-		}
-		st, serr := os.Stat(real)
-		if serr != nil || !st.Mode().IsRegular() {
-			out.Err = fmt.Sprintf("输入 %s 不是普通文件", name)
-			return out
-		}
-		if st.Size() > 16*1024*1024 {
-			out.Err = fmt.Sprintf("输入 %s 超过大小上限", name)
-			return out
-		}
-		fdata, ferr := os.ReadFile(real)
-		if ferr != nil {
-			out.Err = "读取输入失败: " + name
-			return out
-		}
-		sum := sha256.Sum256(fdata)
-		got := "sha256:" + hex.EncodeToString(sum[:])
-		if got != digest {
-			out.Err = fmt.Sprintf("输入 %s 摘要不一致（批准清单与内容不匹配）", name)
-			return out
-		}
-		out.ByName[name] = ApprovedInput{Name: name, Path: relPath, Abs: real, Digest: digest, Kind: kind}
+		out.Entries[name] = approvedEntry{Name: name, Path: relPath, Digest: digest, Kind: kind}
 	}
 	return out
+}
+
+// Lookup 按名称惰性校验路径、存在性、边界与摘要，返回稳定原因码与消息。
+func (a *ApprovedInputs) Lookup(name string) (ApprovedInput, string, string) {
+	if a == nil {
+		return ApprovedInput{}, "input_missing", "批准输入清单不可用"
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.Err != "" {
+		return ApprovedInput{}, "input_missing", a.Err
+	}
+	if ai, ok := a.ByName[name]; ok {
+		return ai, "", ""
+	}
+	if pair, ok := a.errors[name]; ok {
+		return ApprovedInput{}, pair[0], pair[1]
+	}
+	recordErr := func(code, msg string) (ApprovedInput, string, string) {
+		a.errors[name] = [2]string{code, msg}
+		return ApprovedInput{}, code, msg
+	}
+	entry, ok := a.Entries[name]
+	if !ok {
+		return recordErr("input_missing", "缺少批准输入: "+name)
+	}
+	abs, aerr := filepath.Abs(filepath.Join(a.WorkspaceRoot, filepath.FromSlash(entry.Path)))
+	if aerr != nil {
+		return recordErr("input_invalid", "解析输入路径失败: "+name)
+	}
+	real, rerr := filepath.EvalSymlinks(abs)
+	if rerr != nil {
+		return recordErr("input_missing", fmt.Sprintf("输入 %s 不存在或不可读: %s", name, entry.Path))
+	}
+	if !within(a.RootReal, real) {
+		return recordErr("input_invalid", fmt.Sprintf("输入 %s 链接越出工作区", name))
+	}
+	st, serr := os.Stat(real)
+	if serr != nil || !st.Mode().IsRegular() {
+		return recordErr("input_invalid", fmt.Sprintf("输入 %s 不是普通文件", name))
+	}
+	if st.Size() > 16*1024*1024 {
+		return recordErr("input_invalid", fmt.Sprintf("输入 %s 超过大小上限", name))
+	}
+	fdata, ferr := os.ReadFile(real)
+	if ferr != nil {
+		return recordErr("input_missing", "读取输入失败: "+name)
+	}
+	sum := sha256.Sum256(fdata)
+	got := "sha256:" + hex.EncodeToString(sum[:])
+	if got != entry.Digest {
+		return recordErr("input_invalid", fmt.Sprintf("输入 %s 摘要不一致（批准清单与内容不匹配）", name))
+	}
+	ai := ApprovedInput{Name: name, Path: entry.Path, Abs: real, Digest: entry.Digest, Kind: entry.Kind}
+	a.ByName[name] = ai
+	return ai, "", ""
 }
 
 func within(root, target string) bool {

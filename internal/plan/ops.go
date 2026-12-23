@@ -908,11 +908,12 @@ func captureArgsText(m symMatch, src []*SourceFile, capture []int) string {
 }
 
 func lookupApproved(ctx Context, name string) (ApprovedInput, bool) {
-	if ctx.Inputs == nil {
+	approved := ctx.approvedInputs()
+	if approved == nil {
 		return ApprovedInput{}, false
 	}
-	ai, ok := ctx.Inputs.ByName[name]
-	return ai, ok
+	ai, code, _ := approved.Lookup(name)
+	return ai, code == ""
 }
 
 func approvedSymbolList(ai ApprovedInput) ([]string, error) {

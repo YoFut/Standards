@@ -150,10 +150,27 @@ func Parse(data []byte, ruleID string, spec *facts.Spec, path string) (*Plan, er
 			return nil, fmt.Errorf("%s: steps[%d] 必须为对象", path, i)
 		}
 		allowedStep := set("op", "cases", "args", "outputs")
+		if schema == 2 {
+			allowedStep["stage"] = true
+		}
 		for k := range stObj {
 			if !allowedStep[k] {
 				return nil, fmt.Errorf("%s: steps[%d] 含未知字段 %q", path, i, k)
 			}
+		}
+		stepStage := ""
+		if rawStage, hasStage := stObj["stage"]; hasStage {
+			if schema != 2 {
+				return nil, fmt.Errorf("%s: steps[%d] 仅 schema 2 允许内联 stage", path, i)
+			}
+			sv, ok := rawStage.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: steps[%d].stage 必须为字符串", path, i)
+			}
+			if _, ok := NormalizeStage(sv); !ok {
+				return nil, fmt.Errorf("%s: steps[%d].stage=%q 未知阶段（仅 static/ci/release）", path, i, sv)
+			}
+			stepStage = sv
 		}
 		op, err := requireString(stObj, "op", fmt.Sprintf("%s steps[%d]", path, i))
 		if err != nil {
@@ -218,7 +235,7 @@ func Parse(data []byte, ruleID string, spec *facts.Spec, path string) (*Plan, er
 				return nil, fmt.Errorf("%s: steps[%d].outputs 含未声明场景 %q", path, i, c)
 			}
 		}
-		p.Steps = append(p.Steps, Step{Op: op, Cases: cases, Args: args, Outputs: outputs})
+		p.Steps = append(p.Steps, Step{Op: op, Cases: cases, Args: args, Outputs: outputs, Stage: stepStage})
 	}
 	for _, c := range spec.Cases {
 		if _, ok := assigned[c]; !ok {

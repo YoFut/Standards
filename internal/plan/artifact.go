@@ -26,22 +26,21 @@ func opArtifact(step Step, files []string, ctx Context) stepResult {
 	}
 	deny := argStrings(args, "deny")
 	approved := ctx.approvedInputs()
-	if approved == nil || approved.Err != "" {
-		msg := "批准输入清单不可用"
-		if approved != nil && approved.Err != "" {
-			msg = approved.Err
-		}
+	if approved == nil {
 		for _, c := range step.Cases {
-			res.fail("input_missing", c, msg)
+			res.fail("input_missing", c, "批准输入清单不可用")
 		}
 		return res
 	}
 	var inputs []ApprovedInput
 	for _, name := range inputNames {
-		ai, ok := approved.ByName[name]
-		if !ok {
+		ai, code, msg := approved.Lookup(name)
+		if code != "" {
+			if len(step.Cases) == 0 {
+				res.Issues = append(res.Issues, Issue{Code: code, Message: msg})
+			}
 			for _, c := range step.Cases {
-				res.fail("input_missing", c, "缺少批准输入: "+name)
+				res.Issues = append(res.Issues, Issue{Code: code, Case: c, Message: msg})
 			}
 			return res
 		}

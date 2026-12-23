@@ -262,7 +262,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			Root: tp.Target.AbsRoot, Config: tp.RunnerCfg, Selection: tp.Sel,
 			Mode: modeType, AnalysisMode: mode, Project: tp.Target.Project, Target: tp.Target.Name,
 			Kind: tp.Target.Kind, SingleFile: singleForTarget, ToolSelections: tp.ToolSelections,
-			WorkspaceRoot: plan.Root, PIO: tp.PIO, Rust: tp.Rust, Observer: observer,
+			WorkspaceRoot: plan.Root, PIO: tp.PIO, Rust: tp.Rust, Observer: observer, Stage: stage,
 		})
 		if cancel != nil {
 			cancel()

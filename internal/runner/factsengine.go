@@ -290,7 +290,10 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 				sh.stats.EvidenceLoads++
 				return
 			}
-			evScenarios := plan.EvidenceScenarios(pl)
+			evScenarios := plan.ActiveEvidenceScenarios(pl, stage)
+			if len(evScenarios) == 0 {
+				evScenarios = plan.EvidenceScenarios(pl)
+			}
 			if len(evScenarios) == 0 {
 				evScenarios = spec.Cases
 			}
