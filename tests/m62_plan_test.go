@@ -359,3 +359,49 @@ func TestPlanSourceDigestCachedPerTarget(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+func TestY08ConstructorChainAndPlanLevelMarker(t *testing.T) {
+	// 直接构造链 new DataView(...).getUint32(0, true) 与别名传播都应正确解析。
+	passSrc := `const alias = new DataView(new ArrayBuffer(8));
+alias.getUint32(0, true);
+new DataView(new ArrayBuffer(8)).getUint32(4, true);
+const view = new DataView(new ArrayBuffer(8));
+const copy = view;
+copy.getUint32(8, true);
+view.getUint8(0);
+`
+	dir, _ := setupPlanProject(t, planRuleBase, planBase)
+	writeFile(t, dir, "src/parser.mjs", passSrc)
+	res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if res.Exit != 0 {
+		t.Fatalf("构造链与别名显式 true 应通过: exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	// 直接构造链缺少 littleEndian 必须命中并定位到源码位置。
+	hitSrc := "new DataView(new ArrayBuffer(8)).getUint32(0);\n"
+	writeFile(t, dir, "src/parser.mjs", hitSrc)
+	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if res.Exit != 1 {
+		t.Fatalf("直接构造链缺参应命中: exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	rep := parseM61(t, res.Stdout)
+	if len(rep.Diagnostics) == 0 {
+		t.Fatal("应产生命中诊断")
+	}
+	d := rep.Diagnostics[0]
+	if d.Path != "src/parser.mjs" || d.Line != 1 || d.Column <= 0 {
+		t.Fatalf("命中应定位到真实源码位置: %+v", d)
+	}
+	if strings.HasPrefix(d.Symbol, "plan-level:") {
+		t.Fatalf("有源码位置时不应标为 plan-level: %+v", d)
+	}
+	// 无任何匹配调用的聚合断言失败：明确标为 plan-level，不冒充源码位置。
+	writeFile(t, dir, "src/parser.mjs", "export const nothing = 1;\n")
+	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if res.Exit != 1 {
+		t.Fatalf("无匹配调用时 calls>=1 应失败: exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	rep = parseM61(t, res.Stdout)
+	if len(rep.Diagnostics) == 0 || !strings.HasPrefix(rep.Diagnostics[0].Symbol, "plan-level:") {
+		t.Fatalf("无源码位置应显式标为 plan-level: %+v", rep.Diagnostics)
+	}
+}

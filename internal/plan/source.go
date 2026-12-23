@@ -61,6 +61,7 @@ func (f *SourceFile) Calls() []Call {
 type Call struct {
 	Name     string // 完整限定名（如 globalThis.fetch、v.getUint32）
 	Recv     string // 接收者表达式链
+	RecvType string // 直接构造调用链的接收类型（如 new DataView(...).getUint32 的 DataView）
 	Callee   string // 末段名称
 	Args     [][]Token
 	ArgCount int

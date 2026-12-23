@@ -85,7 +85,7 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 	}
 	coverage := report.Coverage{ID: r.ID, Files: len(matched), Engine: r.Engine}
 	exec := report.Execution{
-		Tool: "facts.v1", Operation: "evaluate", RequestedMode: opt.analysisMode(), ActualMode: "evidence",
+		Rule: r.ID, Tool: "facts.v1", Operation: "evaluate", RequestedMode: opt.analysisMode(), ActualMode: "evidence",
 		Files: len(matched), StartedAt: started.UTC().Format(time.RFC3339Nano),
 	}
 	finish := func(o factsOutcome) factsOutcome {
@@ -198,7 +198,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 	pl := r.Plan
 	coverage := report.Coverage{ID: r.ID, Files: len(matched), Engine: r.Engine}
 	exec := report.Execution{
-		Tool: "facts.v1", Operation: "plan", RequestedMode: opt.analysisMode(), ActualMode: "plan",
+		Rule: r.ID, Tool: "facts.v1", Operation: "plan", RequestedMode: opt.analysisMode(), ActualMode: "plan",
 		Files: len(matched), StartedAt: started.UTC().Format(time.RFC3339Nano),
 		Entry: r.PlanPath, ToolDigest: pl.Digest, Source: "local-plan",
 	}
@@ -300,13 +300,16 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 	}
 	for _, h := range eval.Hits {
 		path := h.Path
+		sym := fmt.Sprintf("%s:%s#%d", h.Case, h.Field, h.RecordIndex)
 		if path == "" {
+			// 聚合断言失败且没有对应源码位置：明确标为计划级，不冒充源码定位。
 			path = r.PlanPath
 			if path == "" {
 				path = facts.EvidenceDir + "/" + r.ID + ".json"
 			}
+			sym = "plan-level:" + sym
 		}
-		addDiag(path, h.Line, h.Column, fmt.Sprintf("%s:%s#%d", h.Case, h.Field, h.RecordIndex))
+		addDiag(path, h.Line, h.Column, sym)
 	}
 	for _, ed := range outcome.ExtraDiags {
 		sym := ed.Symbol

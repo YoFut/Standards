@@ -101,21 +101,18 @@ func receiverTypes(f *SourceFile, wanted string) map[string]bool {
 	out := map[string]bool{}
 	toks := f.Tokens
 	for i := 0; i < len(toks); i++ {
-		if toks[i].Text == "new" && i+2 < len(toks) && toks[i+1].Kind == 'I' && toks[i+1].Text == wanted {
-			// 向前查找变量名
+		// const/let/var v = new Wanted(...) / v := new Wanted(...)
+		if toks[i].Text == "new" && i+1 < len(toks) && toks[i+1].Kind == 'I' && toks[i+1].Text == wanted {
 			for j := i - 1; j >= 0 && j >= i-4; j-- {
-				if toks[j].Kind == 'I' && toks[j].Text != "=" && toks[j].Text != "const" && toks[j].Text != "let" && toks[j].Text != "var" && toks[j].Text != "return" {
+				if toks[j].Kind == 'I' && toks[j].Text != "new" && toks[j].Text != "return" {
 					if j+1 < len(toks) && (toks[j+1].Text == "=" || toks[j+1].Text == ":=") {
-						out[toks[j].Text] = true
-					}
-					if j > 0 && toks[j-1].Text == "const" || j > 0 && toks[j-1].Text == "let" || j > 0 && toks[j-1].Text == "var" {
 						out[toks[j].Text] = true
 					}
 					break
 				}
 			}
 		}
-		// 类型标注：v: DataView / v DataView / v *DataView / (v: DataView)
+		// 类型标注：v: Wanted / v Wanted / v *Wanted / (v: Wanted)
 		if toks[i].Kind == 'I' && toks[i].Text == wanted {
 			prev := i - 1
 			if prev >= 0 && (toks[prev].Text == ":" || toks[prev].Text == "*" || toks[prev].Text == "&") {
@@ -130,6 +127,25 @@ func receiverTypes(f *SourceFile, wanted string) map[string]bool {
 					out[toks[prev].Text] = true
 				}
 			}
+		}
+	}
+	// 别名传播：const alias = view / alias := view（view 已知类型）。
+	for pass := 0; pass < 4; pass++ {
+		changed := false
+		for i := 0; i+2 < len(toks); i++ {
+			if toks[i].Kind != 'I' || (toks[i+1].Text != "=" && toks[i+1].Text != ":=") {
+				continue
+			}
+			if out[toks[i].Text] {
+				continue
+			}
+			if toks[i+2].Kind == 'I' && out[toks[i+2].Text] {
+				out[toks[i].Text] = true
+				changed = true
+			}
+		}
+		if !changed {
+			break
 		}
 	}
 	return out
@@ -160,6 +176,7 @@ func opCallArgument(step Step, files []string, ctx Context) stepResult {
 	for _, c := range step.Cases {
 		total, matched := 0, 0
 		firstPath, firstLine, firstCol := "", 0, 0
+		badPath, badLine, badCol := "", 0, 0
 		for _, f := range src {
 			rt := receiverTypes(f, receiver)
 			for _, call := range f.Calls() {
@@ -176,33 +193,47 @@ func opCallArgument(step Step, files []string, ctx Context) stepResult {
 					continue
 				}
 				if receiver != "" {
-					recvVar := call.Recv
-					if idx := strings.Index(recvVar, "."); idx >= 0 {
-						recvVar = recvVar[:idx]
+					recvOK := call.RecvType == receiver
+					if !recvOK {
+						recvVar := call.Recv
+						if idx := strings.Index(recvVar, "."); idx >= 0 {
+							recvVar = recvVar[:idx]
+						}
+						recvOK = rt[recvVar] || recvVar == receiver
 					}
-					if !rt[recvVar] && recvVar != receiver {
+					if !recvOK {
 						continue
 					}
 				}
 				total++
+				isBad := true
 				if index >= 0 && call.ArgCount > index {
 					arg := call.Args[index]
 					if literal {
 						if len(arg) == 1 && arg[0].Text == "true" {
 							matched++
+							isBad = false
 						} else if len(arg) == 0 {
 							// 缺参不匹配
 						}
 					} else if len(arg) > 0 {
 						matched++
+						isBad = false
 					}
+				}
+				if isBad && badPath == "" {
+					badPath, badLine, badCol = f.Rel, call.Line, call.Col
 				}
 				if firstPath == "" {
 					firstPath, firstLine, firstCol = f.Rel, call.Line, call.Col
 				}
 			}
 		}
-		res.Records = append(res.Records, recordAt(c, map[string]any{totalField: int64(total), matchedField: int64(matched)}, firstPath, firstLine, firstCol))
+		locPath, locLine, locCol := firstPath, firstLine, firstCol
+		if badPath != "" {
+			locPath, locLine, locCol = badPath, badLine, badCol
+		}
+		res.Records = append(res.Records, recordAt(c, map[string]any{totalField: int64(total), matchedField: int64(matched)}, locPath, locLine, locCol))
 	}
 	return res
 }

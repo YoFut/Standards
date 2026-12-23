@@ -73,29 +73,47 @@ func parseCalls(toks []Token) []Call {
 		if controlWords[name] {
 			continue
 		}
-		// 找调用链起点：向前收集 ident ( .|:: ident )*
-		chain := []string{name}
-		start := i
-		recvParts := []string{}
-		j := i - 1
-		for j >= 1 && (toks[j].Text == "." || toks[j].Text == "::" || toks[j].Text == "?.") && toks[j-1].Kind == 'I' {
-			sep := toks[j].Text
-			if sep == "?." {
-				sep = "."
-			}
-			if sep == "::" {
-				recvParts = append([]string{toks[j-1].Text + "::"}, recvParts...)
-			} else {
-				recvParts = append([]string{toks[j-1].Text + "."}, recvParts...)
-			}
-			chain = append([]string{toks[j-1].Text}, chain...)
-			start = j - 1
-			j -= 2
-		}
-		_ = start
 		// 下一个 token 必须是 (
 		if i+1 >= len(toks) || toks[i+1].Text != "(" {
 			continue
+		}
+		start := i
+		recv := ""
+		recvType := ""
+		if i >= 2 && (toks[i-1].Text == "." || toks[i-1].Text == "::" || toks[i-1].Text == "?.") {
+			p := i - 2
+			if toks[p].Text == ")" {
+				// 构造表达式/调用表达式链：new Type(args).method(args)
+				open := matchParenBackward(toks, p)
+				if open >= 1 && toks[open-1].Kind == 'I' {
+					if open >= 2 && toks[open-2].Text == "new" {
+						recvType = toks[open-1].Text
+						recv = "new " + recvType
+						start = open - 2
+					} else {
+						recv = toks[open-1].Text + "()"
+						start = open - 1
+					}
+				}
+			} else {
+				// 接收者标识符链：a.b.c / a::b
+				j := i - 1
+				var recvParts []string
+				for j >= 1 && (toks[j].Text == "." || toks[j].Text == "::" || toks[j].Text == "?.") && toks[j-1].Kind == 'I' {
+					sep := toks[j].Text
+					if sep == "?." {
+						sep = "."
+					}
+					if sep == "::" {
+						recvParts = append([]string{toks[j-1].Text + "::"}, recvParts...)
+					} else {
+						recvParts = append([]string{toks[j-1].Text + "."}, recvParts...)
+					}
+					start = j - 1
+					j -= 2
+				}
+				recv = strings.TrimSuffix(strings.Join(recvParts, ""), ".")
+			}
 		}
 		prev := ""
 		if start > 0 {
@@ -112,20 +130,40 @@ func parseCalls(toks []Token) []Call {
 		if looksLikeDecl(toks, start, i+1, close) {
 			continue
 		}
-		// Go 关键字调用/内置类型转换也保留；排除 import 等。
-		recv := strings.Join(recvParts, "")
-		full := recv + name
-		if len(chain) > 1 {
-			// recv 已含完整前缀
-			_ = full
+		full := name
+		if recv != "" {
+			sep := "."
+			if toks[i-1].Text == "::" {
+				sep = "::"
+			}
+			full = recv + sep + name
 		}
 		args := splitArgs(toks[i+2 : close])
 		calls = append(calls, Call{
-			Name: full, Recv: strings.TrimSuffix(recv, "."), Callee: name, Args: args, ArgCount: len(args),
+			Name: full, Recv: recv, RecvType: recvType, Callee: name, Args: args, ArgCount: len(args),
 			Line: toks[start].Line, Col: toks[start].Col, TokStart: start, TokEnd: close,
 		})
 	}
 	return calls
+}
+
+// matchParenBackward 从闭合括号位置向前查找配对的开括号索引。
+func matchParenBackward(toks []Token, close int) int {
+	if close < 0 || close >= len(toks) || toks[close].Text != ")" {
+		return -1
+	}
+	depth := 0
+	for i := close; i >= 0; i-- {
+		if toks[i].Text == ")" {
+			depth++
+		} else if toks[i].Text == "(" {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
 }
 
 // looksLikeDecl 判断 name(...) 后是否紧跟函数体或声明修饰，从而不是调用。
