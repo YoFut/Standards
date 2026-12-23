@@ -94,7 +94,18 @@ void myEsp(){ forbiddenCall(); }
 	noEntry := map[string]string{"src/a.c": "void helper(){}\n"}
 	dir2 := setupCustomPlan(t, graphRule63(), graphPlan63(`["@isr"]`), noEntry, []string{"src/**"})
 	res = runYofut(t, dir2, nil, "check", "--mode", "auto", "--format", "json", "--root", dir2)
-	if res.Exit != 2 {
+	rep = parse63(t, res.Stdout)
+	if res.Exit != 0 || len(rep.Coverage) != 1 || rep.Coverage[0].State != "partial" || !strings.Contains(res.Stdout, "isr_no_entry") {
+		t.Fatalf("自动扫描未发现 ISR 时应为 partial: exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	dir3 := setupCustomPlan(t, graphRule63(), graphPlan63(`["approved-isr"]`), noEntry, []string{"src/**"})
+	res = runYofut(t, dir3, nil, "check", "--format", "json", "--root", dir3)
+	if res.Exit != 2 || !strings.Contains(res.Stdout, "input_missing") {
+		t.Fatalf("显式要求的清单不可省略: exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	enableReleaseProfile(t, dir2)
+	res = runYofut(t, dir2, nil, "check", "--release", "--frozen", "--format", "json", "--root", dir2)
+	if res.Exit != 2 || !strings.Contains(res.Stdout, "isr_no_entry") {
 		t.Fatalf("无 ISR 入口证明不足不得通过: exit=%d\n%s", res.Exit, res.Stdout)
 	}
 }

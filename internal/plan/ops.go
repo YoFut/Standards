@@ -1211,6 +1211,7 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 		var rootFns []int
 		var unknown []string
 		incompleteReason := ""
+		autoISR := false
 		var approvedRoots []string
 		for _, r := range roots {
 			switch {
@@ -1248,12 +1249,8 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 			default:
 				// 属性入口（如 IRAM_ATTR）、ISR 自动发现集合或符号名。
 				if r == "@isr" || r == "isr" {
-					found := isrRootIndices(idx)
-					if len(found) == 0 {
-						incompleteReason = "未找到 ISR 注册入口（扫描不完整或缺少明确依据时不得视为通过）"
-					} else {
-						rootFns = append(rootFns, found...)
-					}
+					autoISR = true
+					rootFns = append(rootFns, isrRootIndices(idx)...)
 					continue
 				}
 				found := matchGraphRoot(idx, r, ctx)
@@ -1272,6 +1269,8 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 		if len(rootFns) == 0 {
 			if incompleteReason != "" {
 				res.fail("input_missing", caseName, incompleteReason)
+			} else if autoISR {
+				res.fail("isr_no_entry", caseName, "未发现可解析的 ISR 入口，无法证明中断路径安全")
 			} else {
 				res.fail("root_missing", caseName, "未找到任何入口符号")
 			}
@@ -2020,15 +2019,18 @@ func opFlowGuard(step Step, files []string, ctx Context) stepResult {
 	sources := argStrings(args, "sources")
 	sinks := argStrings(args, "sinks")
 	guards := argStrings(args, "guards")
-	// 自定义谓词必须有可信定义。
+	// 输入清单只能绑定策略定义，不能证明业务路径满足该策略。
+	var custom []string
 	for _, g := range guards {
 		if strings.HasPrefix(g, "approved-predicate:") || strings.HasPrefix(g, "approved-pair:") {
-			name := g
-			if _, ok := lookupApproved(ctx, name); !ok {
-				res.fail("input_missing", "", "缺少可信谓词定义: "+g)
-				return res
+			custom = append(custom, g)
+			if _, code, msg := ctx.approvedInputs().Lookup(g); code != "" {
+				res.fail(code, "", msg)
 			}
 		}
+	}
+	if len(res.Issues) > 0 {
+		return res
 	}
 	src, issues := loadFiles(files, ctx)
 	res.Issues = append(res.Issues, issues...)
@@ -2065,6 +2067,9 @@ func opFlowGuard(step Step, files []string, ctx Context) stepResult {
 				}
 			}
 		}
+	}
+	if len(custom) > 0 && sinkCount > 0 {
+		res.fail("guard_unproven", "", "静态分析无法证明自定义守卫成立: "+strings.Join(custom, ", "))
 	}
 	if len(step.Cases) == 0 {
 		if sinkCount == 0 {
@@ -2668,7 +2673,7 @@ func isrRootIndices(idx *FuncIndex) []int {
 			}
 		}
 	}
-	for _, attr := range []string{"IRAM_ATTR", "__attribute__", "interrupt", "#[interrupt]"} {
+	for _, attr := range []string{"IRAM_ATTR", "interrupt", "#[interrupt]"} {
 		out = append(out, matchAttributeRootIndices(idx, attr)...)
 	}
 	return uniqueInts(out)

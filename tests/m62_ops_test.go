@@ -185,6 +185,17 @@ func TestY09FlowSinksAndGuard(t *testing.T) {
 	if len(rep.Failures) == 0 || rep.Failures[0].ReasonCode != "input_missing" {
 		t.Fatalf("应报告 input_missing: %+v", rep.Failures)
 	}
+	writeFile(t, gDir, "approved/purpose.json", "{\"require\":\"用途匹配\"}")
+	writeApprovedManifest(t, gDir, map[string]map[string]any{"approved-predicate:purpose": {"path": "approved/purpose.json", "kind": "json"}})
+	res = runYofut(t, gDir, nil, "check", "--mode", "basic", "--format", "json", "--root", gDir)
+	if res.Exit == 2 || !strings.Contains(res.Stdout, "guard_unproven") || !strings.Contains(res.Stdout, "partial") {
+		t.Fatalf("定义存在不能替代路径证明: %d %s", res.Exit, res.Stdout)
+	}
+	writeFile(t, gDir, "approved/purpose.json", "{}")
+	res = runYofut(t, gDir, nil, "check", "--mode", "basic", "--format", "json", "--root", gDir)
+	if res.Exit != 2 || !strings.Contains(res.Stdout, "input_invalid") {
+		t.Fatalf("摘要失配应阻断: %d %s", res.Exit, res.Stdout)
+	}
 }
 
 func TestY10ModuleGraphControlFlow(t *testing.T) {

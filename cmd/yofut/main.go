@@ -22,7 +22,7 @@ import (
 )
 
 // toolVersion 表示 CLI 版本，随发布构建可覆盖。
-var toolVersion = "0.1.0-dev"
+var toolVersion = "0.6.3-dev"
 
 // cliOptions 保存命令行全局参数与位置参数。
 type cliOptions struct {
