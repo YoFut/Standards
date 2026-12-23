@@ -286,7 +286,16 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 					rSource := reqStr("sourceDigest")
 					rProject := reqStr("project")
 					rTarget := reqStr("target")
-					rPlan := reqStr("planDigest")
+					rPlan := ""
+					if rawPlan, hasPlan := reqObj["planDigest"]; hasPlan {
+						if pv, ok := rawPlan.(string); ok {
+							rPlan = pv
+						} else {
+							res.issue("evidence_invalid", "原始记录 request.planDigest 必须为字符串")
+						}
+					} else {
+						res.issue("evidence_invalid", "原始记录 request.planDigest 缺失")
+					}
 					if rRule != "" && rRule != spec.RuleID {
 						res.issue("evidence_invalid", "原始记录 request.rule 与当前规则不一致")
 					}
@@ -302,10 +311,10 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 					if rTarget != "" && b.Target != "" && rTarget != b.Target {
 						res.issue("evidence_invalid", "原始记录 request.target 与当前目标不一致")
 					}
-					if b.PlanDigest == "" {
-						res.issue("evidence_unbound", "当前规则缺少计划摘要，无法完成原始记录 planDigest 绑定")
-					} else if rPlan != "" && rPlan != b.PlanDigest {
+					if b.PlanDigest != "" && rPlan != b.PlanDigest {
 						res.issue("evidence_expired", "原始记录 request.planDigest 与当前计划不一致")
+					} else if b.PlanDigest == "" && rPlan != "" {
+						res.issue("evidence_invalid", "无计划规则不允许声明非空 planDigest")
 					}
 					// scenarios 必须与证据 envelope 一致的集合。
 					reqScens := map[string]bool{}

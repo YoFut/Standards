@@ -133,6 +133,7 @@ type factsEvidenceFixture struct {
 	artifactSum  string
 	collector    string
 	collectorSum string
+	toolDigest   string
 }
 
 func prepareFactsEvidenceFixture(t *testing.T, dir, ruleDigest string) factsEvidenceFixture {
@@ -141,18 +142,26 @@ func prepareFactsEvidenceFixture(t *testing.T, dir, ruleDigest string) factsEvid
 	if err != nil {
 		t.Fatal(err)
 	}
-	artRel := ".yofut/evidence/artifacts/EX-FACT-001.txt"
-	artData := []byte("facts-artifact-v1\n")
-	writeFile(t, dir, artRel, string(artData))
+	artRel := ".yofut/evidence/artifacts/EX-FACT-001.json"
 	collectorSum := sha256Hex([]byte("collector-v1"))
+	bin := yofutBin(t)
+	binData, rerr := os.ReadFile(bin)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	toolDigest := sha256Hex(binData)
 	fx := factsEvidenceFixture{
 		dir: dir, ruleDigest: ruleDigest, sourceDigest: src,
-		artifactRel: artRel, artifactSum: sha256Hex(artData),
-		collector: "collector-a", collectorSum: collectorSum,
+		artifactRel: artRel, artifactSum: sha256Hex([]byte("unused-artifact-placeholder")),
+		collector: "collector-a", collectorSum: collectorSum, toolDigest: toolDigest,
 	}
 	approve := runYofut(t, dir, nil, "trust", "approve-collector", fx.collector, collectorSum, "--root", dir)
 	if approve.Exit != 0 {
 		t.Fatalf("批准采集器失败: %d %s%s", approve.Exit, approve.Stdout, approve.Stderr)
+	}
+	approveTool := runYofut(t, dir, nil, "trust", "approve-tool", "private-collector-tool", bin, "--root", dir)
+	if approveTool.Exit != 0 {
+		t.Fatalf("批准工具失败: %d %s%s", approveTool.Exit, approveTool.Stdout, approveTool.Stderr)
 	}
 	return fx
 }
@@ -160,6 +169,20 @@ func prepareFactsEvidenceFixture(t *testing.T, dir, ruleDigest string) factsEvid
 // writeFactsEvidence 生成绑定当前目标的生产证据；mutate 可修改字段或删除（key 置 nil）。
 func (fx factsEvidenceFixture) writeEvidence(t *testing.T, factsJSON string, mutate func(m map[string]any)) string {
 	t.Helper()
+	scenarios := []string{"eqcase", "necase", "rangecase", "samecase", "diffcase"}
+	var rawFacts any
+	if err := json.Unmarshal([]byte(factsJSON), &rawFacts); err != nil {
+		// 损坏 facts 仍按原样写入 envelope，让被测验证逻辑报告 JSON 错误。
+		rawFacts = nil
+	}
+	request := map[string]any{
+		"rule": factsRuleID, "ruleDigest": fx.ruleDigest, "sourceDigest": fx.sourceDigest,
+		"project": "facts", "target": "facts", "planDigest": "", "scenarios": scenarios,
+	}
+	raw := map[string]any{"request": request, "facts": rawFacts}
+	artData, _ := json.MarshalIndent(raw, "", "  ")
+	writeFile(t, fx.dir, fx.artifactRel, string(artData))
+	artSum := sha256Hex(artData)
 	m := map[string]any{
 		"schema":          1,
 		"rule":            factsRuleID,
@@ -170,9 +193,9 @@ func (fx factsEvidenceFixture) writeEvidence(t *testing.T, factsJSON string, mut
 		"target":          "facts",
 		"sourceDigest":    fx.sourceDigest,
 		"tool":            "private-collector-tool",
-		"toolDigest":      sha256Hex([]byte("tool-v1")),
-		"scenarios":       []string{"eqcase", "necase", "rangecase", "samecase", "diffcase"},
-		"artifact":        map[string]any{"path": fx.artifactRel, "digest": fx.artifactSum},
+		"toolDigest":      fx.toolDigest,
+		"scenarios":       scenarios,
+		"artifact":        map[string]any{"path": fx.artifactRel, "digest": artSum},
 		"facts":           json.RawMessage(factsJSON),
 	}
 	if mutate != nil {
@@ -195,6 +218,12 @@ func (fx factsEvidenceFixture) writeEvidence(t *testing.T, factsJSON string, mut
 // TestX08FactsFixturesAndProductionEvidence 验证 facts-v1 六操作、夹具自测与生产证据命中/通过。
 func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 	dir, _, ruleDigest := setupFactsProject(t)
+	writeFile(t, dir, ".yofut/profiles/demo/facts.toml", "schema = 1\nname = \"demo/facts\"\nextends = []\nrules = [\"EX-FACT-001\"]\nrelease = true\n")
+	// default static defers legacy external evidence rule
+	defRes := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if defRes.Exit != 0 {
+		t.Fatalf("default static defer exit=%d\n%s", defRes.Exit, defRes.Stdout)
+	}
 	// 离线夹具验证入口：断言 ID、场景、字段与命中/通过。
 	res := runYofut(t, dir, nil, "facts", "verify", "--root", dir, "--format", "json")
 	if res.Exit != 0 {
@@ -234,7 +263,8 @@ func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 		}
 	}
 	// 无证据时生产不得用夹具替代，必需规则阻断。
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	refreshLock(t, dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep := parseM61(t, res.Stdout)
 	if res.Exit != 2 {
 		t.Fatalf("缺少生产证据时必需规则应阻断: %d %s", res.Exit, res.Stdout)
@@ -251,7 +281,9 @@ func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 	// 生产证据：命中。
 	fx := prepareFactsEvidenceFixture(t, dir, ruleDigest)
 	fx.writeEvidence(t, factsHitJSON, nil)
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	refreshLock(t, dir)
+	refreshLock(t, dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep = parseM61(t, res.Stdout)
 	if res.Exit != 1 {
 		t.Fatalf("facts 命中（error）应返回 1: %d %s", res.Exit, res.Stdout)
@@ -276,7 +308,9 @@ func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 	}
 	// 生产证据：通过。
 	fx.writeEvidence(t, factsPassJSON, nil)
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	refreshLock(t, dir)
+	refreshLock(t, dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep = parseM61(t, res.Stdout)
 	if res.Exit != 0 {
 		t.Fatalf("facts 通过夹具应返回 0: %d %s", res.Exit, res.Stdout)
@@ -300,7 +334,7 @@ func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 		t.Fatalf("锁应包含 evidenceDigest: %s", lockBytes)
 	}
 	fx.writeEvidence(t, factsHitJSON, nil)
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--frozen", "--format", "json", "--root", dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	if res.Exit != 2 {
 		t.Fatalf("证据变更后冻结应失败: %d %s", res.Exit, res.Stdout)
 	}
