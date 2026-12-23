@@ -168,7 +168,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		}
 	}
 	buildRustEnv := func() []string {
-		env := sanitizedToolEnv()
+		env := envForPolicy(executionPolicyFor(opt))
 		if rustSpec != nil && rustSpec.Configured {
 			cargoHome := rustSpec.CargoHome
 			if cargoHome == "" {

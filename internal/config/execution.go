@@ -23,7 +23,7 @@ type ExecutionConfig struct {
 // DefaultEnvironmentAllow 是 allowlist 模式的默认继承变量集合（仅路径/工具链定位，不含凭据）。
 func DefaultEnvironmentAllow() []string {
 	return []string{
-		"PATH", "HOME", "USERPROFILE", "SystemRoot", "windir", "ComSpec", "PATHEXT",
+		"PATH", "HOME", "USER", "LOGNAME", "USERPROFILE", "SystemRoot", "windir", "ComSpec", "PATHEXT",
 		"TEMP", "TMP", "TMPDIR", "LOCALAPPDATA", "APPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramData",
 		"TARGET", "CC", "CXX", "CFLAGS", "CXXFLAGS",
 		"RUSTUP_HOME", "CARGO_HOME", "RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR", "CARGO_BUILD_TARGET", "RUSTC",

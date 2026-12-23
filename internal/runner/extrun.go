@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/YoFut/Standards/internal/config"
 )
 
 // externalSpec 描述一次受控外部执行请求。
@@ -20,6 +22,7 @@ type externalSpec struct {
 	Env         []string
 	Timeout     time.Duration
 	OutputLimit int
+	Policy      *config.ExecutionConfig
 }
 
 // externalResult 保存受控执行输出与分类结果。
@@ -85,8 +88,20 @@ func runExternal(ctx context.Context, spec externalSpec) externalResult {
 	res := externalResult{StartedAt: time.Now()}
 	defer func() { res.FinishedAt = time.Now() }()
 	limit := spec.OutputLimit
+	if spec.Policy != nil {
+		pol := spec.Policy.WithDefaults()
+		if spec.Env == nil {
+			spec.Env = envForPolicy(pol)
+		}
+		if spec.Timeout <= 0 {
+			spec.Timeout = time.Duration(pol.TimeoutSeconds) * time.Second
+		}
+		if pol.MaxOutputBytes > 0 && (limit <= 0 || limit > pol.MaxOutputBytes) {
+			limit = pol.MaxOutputBytes
+		}
+	}
 	if limit <= 0 {
-		limit = 2 * 1024 * 1024
+		limit = 4 * 1024 * 1024
 	}
 	if spec.Path == "" {
 		res.StartErr = fmt.Errorf("外部工具路径为空")

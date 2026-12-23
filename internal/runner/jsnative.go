@@ -220,9 +220,14 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			args = append([]string{ts.Path}, j.args...)
 		}
 		started := time.Now()
+		pol := executionPolicyFor(opt)
+		timeout := time.Duration(pol.TimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = defaultToolTimeout()
+		}
 		er := runExternal(ctx, externalSpec{
-			Path: binPath, Args: args, Dir: workDir, Env: sanitizedToolEnv(),
-			Timeout: defaultToolTimeout(), OutputLimit: 4 * 1024 * 1024,
+			Path: binPath, Args: args, Dir: workDir, Env: envForPolicy(pol),
+			Timeout: timeout, OutputLimit: pol.MaxOutputBytes, Policy: &pol,
 		})
 		cleanup()
 		exec := report.Execution{

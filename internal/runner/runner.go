@@ -327,6 +327,10 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	var beforeDigests map[string]string
+	if executionPolicyFor(opt).SourceFilesystem == "readonly" {
+		beforeDigests = digestMatchedFiles(opt.Root, matched)
+	}
 	groups := map[string][]planRule{}
 	ruleByID := map[string]planRule{}
 	var base003 *planRule
@@ -698,6 +702,22 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	sourceVerified := false
+	sourceModified := false
+	if beforeDigests != nil {
+		after := digestMatchedFiles(opt.Root, matched)
+		changed := diffFileDigests(beforeDigests, after)
+		sourceVerified = true
+		if len(changed) > 0 {
+			sourceModified = true
+			res.Failures = append(res.Failures, report.Failure{
+				Kind: "tool", Project: opt.Project, Target: opt.Target,
+				Message:    "执行过程修改了受检源码（违反 sourceFilesystem=readonly）: " + strings.Join(changed, ", "),
+				ReasonCode: "source_modified",
+			})
+		}
+	}
+	res.Executions = attachExecutionPolicy(opt, res.Executions, sourceVerified, sourceModified)
 	res.Failures = tagFailures(res.Failures, opt)
 	if res.Diagnostics == nil {
 		res.Diagnostics = []report.Diagnostic{}

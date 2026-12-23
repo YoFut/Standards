@@ -359,7 +359,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				cmd := exec.CommandContext(runCtx, plan.CompilerPath, append(plan.Args, f.Rel)...)
 				cmd.Dir = root
-				cmd.Env = sanitizedToolEnv()
+				cmd.Env = envForPolicy(executionPolicyFor(opt))
 				out, runErr := cmd.CombinedOutput()
 				cancel()
 				diags := parseGCCDiagnostics(string(out), f.Rel)

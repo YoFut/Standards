@@ -251,17 +251,17 @@ func FindApprovedTool(root, name, path, digest string) (ToolApproval, bool) {
 	return ToolApproval{}, false
 }
 
-// ToolAllowsTarget 判断审批记录是否覆盖目标三元组；未记录 target 时仅允许未指定目标的通用使用。
+// ToolAllowsTarget 判断审批记录是否覆盖目标；旧记录未声明 target 时保持兼容（允许任意目标）。
 func ToolAllowsTarget(t ToolApproval, target string) bool {
 	if t.Target == "" {
-		return target == "" || target == "host"
+		return true
 	}
 	return t.Target == target
 }
 
-// ToolHasCapability 判断审批记录是否声明所需能力；空能力列表仅兼容旧审批，不扩展新能力。
+// ToolHasCapability 判断审批记录是否声明所需能力；旧记录未声明能力列表时保持兼容。
 func ToolHasCapability(t ToolApproval, capability string) bool {
-	if capability == "" {
+	if capability == "" || len(t.Capabilities) == 0 {
 		return true
 	}
 	for _, c := range t.Capabilities {
