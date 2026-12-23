@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 
@@ -222,6 +223,49 @@ func hashFiles(paths ...string) string {
 		return ""
 	}
 	return sha256Hex(parts...)
+}
+
+// goExecPathMu 串行化临时 PATH 前置，确保 go/packages 调用的 "go" 是已选工具链。
+var goExecPathMu sync.Mutex
+
+// withGoBinPath 在进程 PATH 前临时插入已选 go 目录并串行执行 fn。
+//
+// go/packages 内部通过 exec.Command("go") 按进程 PATH 解析可执行文件，仅设置
+// Config.Env 不会改变被调用的二进制；因此必须临时前置 PATH 并串行化。
+func withGoBinPath(goBin string, fn func(newPath string) error) error {
+	if goBin == "" {
+		return fn("")
+	}
+	dir := filepath.Dir(goBin)
+	goExecPathMu.Lock()
+	defer goExecPathMu.Unlock()
+	oldPath, hadPath := os.LookupEnv("PATH")
+	newPath := dir + string(os.PathListSeparator) + oldPath
+	if err := os.Setenv("PATH", newPath); err != nil {
+		return fn("")
+	}
+	defer func() {
+		if hadPath {
+			_ = os.Setenv("PATH", oldPath)
+		} else {
+			_ = os.Unsetenv("PATH")
+		}
+	}()
+	return fn(newPath)
+}
+
+// loadGoPackages 使用已选 go 可执行文件执行 packages.Load。
+func loadGoPackages(goBin string, cfg *packages.Config, patterns []string) ([]*packages.Package, error) {
+	var pkgs []*packages.Package
+	err := withGoBinPath(goBin, func(newPath string) error {
+		if cfg.Env != nil && newPath != "" {
+			cfg.Env = setEnv(cfg.Env, "PATH", newPath)
+		}
+		var lerr error
+		pkgs, lerr = packages.Load(cfg, patterns...)
+		return lerr
+	})
+	return pkgs, err
 }
 
 // goModuleInfo 汇总加载结果中的主模块与替换信息。

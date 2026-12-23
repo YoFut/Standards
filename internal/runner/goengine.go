@@ -92,7 +92,7 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 		Tests:   true,
 		Context: ctx,
 	}
-	pkgs, err := packages.Load(cfg, patterns...)
+	pkgs, err := loadGoPackages(tool.Path, cfg, patterns)
 	if err != nil {
 		addFailure("package", "", "", "加载 Go 包失败: "+truncateText(err.Error(), 400))
 		if len(pkgs) == 0 {
