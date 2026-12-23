@@ -12,38 +12,42 @@ YoFut Standards 是一个面向多语言工程的**单文件离线质量检查 C
 
 仅通过 [GitHub Releases](https://github.com/YoFut/Standards/releases) 分发预编译程序，首批支持 Windows 与 Linux amd64。安装脚本会校验 `SHA256SUMS` 并配置当前用户的 PATH（无需管理员权限）：
 
-```sh
-# Linux amd64
-curl -LsSf https://github.com/YoFut/Standards/releases/latest/download/install.sh | sh
-```
+- Linux amd64
+  ```sh
+  curl -LsSf https://github.com/YoFut/Standards/releases/latest/download/install.sh | sh
+  ```
+- Windows · PowerShell 7+（pwsh，默认脚本）
+  ````powershell
+  pwsh -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
+  ````
 
-```powershell
-# Windows · PowerShell 7+（pwsh，默认脚本）
-pwsh -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
-
-# Windows · Windows PowerShell 5.1（兼容脚本，需先下载再执行）
-irm https://github.com/YoFut/Standards/releases/latest/download/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
-powershell -ExecutionPolicy ByPass -File .\install-pwsh5.ps1
-```
+- Windows · Windows PowerShell 5.1（兼容脚本，需先下载再执行）
+  ````powershell
+  irm https://github.com/YoFut/Standards/releases/latest/download/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+  powershell -ExecutionPolicy ByPass -File .\install-pwsh5.ps1
+  ````
 
 Windows 默认脚本 `install.ps1` 面向 PowerShell 7+（无 BOM，支持 `irm | iex` 管道执行）；`install-pwsh5.ps1` 作为向后兼容脚本提供给 Windows PowerShell 5.1（UTF-8 BOM，需下载后执行，避免 BOM 影响 `irm | iex`）。
 
 CI 或需要可复现环境时固定版本安装（推荐）：
 
-```sh
-curl -LsSf -o install.sh https://github.com/YoFut/Standards/releases/download/v0.6.3/install.sh
-sh install.sh --version 0.6.3 --no-modify-path
-```
+- Linux amd64
+  ```sh
+  curl -LsSf -o install.sh https://github.com/YoFut/Standards/releases/download/v0.6.3/install.sh
+  sh install.sh --version 0.6.3 --no-modify-path
+  ```
 
-```powershell
-# PowerShell 7+（默认脚本）
-irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install.ps1 -OutFile install.ps1
-.\install.ps1 -Version 0.6.3 -NoModifyPath
+- PowerShell 7+（默认脚本）
+  ```powershell
+  irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install.ps1 -OutFile install.ps1
+  .\install.ps1 -Version 0.6.3 -NoModifyPath
+  ```
 
-# Windows PowerShell 5.1
-irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
-.\install-pwsh5.ps1 -Version 0.6.3 -NoModifyPath
-```
+- Windows PowerShell 5.1
+  ```powershell
+  irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+  .\install-pwsh5.ps1 -Version 0.6.3 -NoModifyPath
+  ```
 
 详细参数、环境变量、PATH 行为与安全边界见 [安装说明](docs/installation.md)。也可以下载对应平台压缩包、核对 `SHA256SUMS` 后手动解压。安装后重新打开终端（或按脚本提示 `source`），再确认：
 
