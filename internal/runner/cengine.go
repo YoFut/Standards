@@ -356,12 +356,7 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 						}
 					}
 				}
-				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				cmd := exec.CommandContext(runCtx, plan.CompilerPath, append(plan.Args, f.Rel)...)
-				cmd.Dir = root
-				cmd.Env = envForPolicy(executionPolicyFor(opt))
-				out, runErr := cmd.CombinedOutput()
-				cancel()
+				out, runErr := runCompilerPlan(ctx, plan.CompilerPath, root, append(plan.Args, f.Rel), envForPolicy(executionPolicyFor(opt)), 30*time.Second)
 				diags := parseGCCDiagnostics(string(out), f.Rel)
 				nativeValid += len(diags)
 				for _, d := range diags {
@@ -401,7 +396,14 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 						nativeParse = "failed"
 						nativeFailure = "tool_crashed"
 						nativeReason = truncateText(string(out), 200)
-						res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: "编译器执行失败: " + truncateText(string(out), 300)})
+						if nativeReason == "" && runErr != nil {
+							nativeReason = truncateText(runErr.Error(), 200)
+						}
+						msg := "编译器执行失败: " + truncateText(string(out), 300)
+						if strings.TrimSpace(string(out)) == "" && runErr != nil {
+							msg = "编译器执行失败: " + truncateText(runErr.Error(), 300)
+						}
+						res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: msg})
 					} else {
 						nativeExit = 1
 						nativeParse = "diagnostics"
@@ -922,4 +924,66 @@ func probeDumpMachine(compiler string) string {
 		line = line[:128]
 	}
 	return line
+}
+
+// runCompilerPlan 在参数过长时使用内部生成的 GCC 响应文件执行编译检查。
+// 响应文件位于系统临时目录，内容仅来自已校验的编译计划，不读取项目内响应文件。
+func runCompilerPlan(ctx context.Context, compilerPath, dir string, args []string, env []string, timeout time.Duration) ([]byte, error) {
+	runArgs := args
+	if len(compilerPath)+1+commandArgsLength(args) > 16000 {
+		rspPath, err := buildResponseFile(args)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(rspPath)
+		runArgs = []string{"@" + filepath.ToSlash(rspPath)}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, compilerPath, runArgs...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
+func commandArgsLength(args []string) int {
+	n := 0
+	for _, a := range args {
+		n += len(a) + 1
+	}
+	return n
+}
+
+// buildResponseFile 把参数写入临时响应文件；拒绝含控制字符的参数。
+func buildResponseFile(args []string) (string, error) {
+	f, err := os.CreateTemp("", "yofut-gcc-*.rsp")
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, a := range args {
+		if strings.ContainsAny(a, "\r\n\x00") {
+			f.Close()
+			os.Remove(f.Name())
+			return "", fmt.Errorf("编译参数含非法控制字符，无法写入响应文件")
+		}
+		b.WriteByte('"')
+		for _, r := range a {
+			if r == '\\' || r == '"' {
+				b.WriteByte('\\')
+			}
+			b.WriteRune(r)
+		}
+		b.WriteString("\"\n")
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }
