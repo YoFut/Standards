@@ -208,8 +208,10 @@ func runnerConfigForTarget(cfg *config.Config, t workspace.Target) (*config.Conf
 	_ = cfg
 	excludes := append([]string{}, t.Exclude...)
 	policy := config.Policy{}
+	execution := config.ExecutionConfig{}
 	if cfg != nil {
 		policy = cfg.Policy
+		execution = cfg.Execution
 		if cfg.IsSchema2() {
 			excludes = append(excludes, defaultM6Excludes...)
 		}
@@ -221,11 +223,12 @@ func runnerConfigForTarget(cfg *config.Config, t workspace.Target) (*config.Conf
 		// 已追加默认排除。
 	}
 	return &config.Config{
-		Schema:  1,
-		Extends: append([]string{}, t.Presets...),
-		Project: config.Project{Name: t.Name, Include: append([]string{}, t.Include...), Exclude: excludes},
-		Rules:   t.Rules,
-		Policy:  policy,
+		Schema:    1,
+		Extends:   append([]string{}, t.Presets...),
+		Project:   config.Project{Name: t.Name, Include: append([]string{}, t.Include...), Exclude: excludes},
+		Rules:     t.Rules,
+		Policy:    policy,
+		Execution: execution,
 	}, nil
 }
 
