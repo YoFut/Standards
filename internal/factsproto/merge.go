@@ -164,11 +164,17 @@ func mergeContext(a, b Context, issues *[]Issue, conflict *bool) Context {
 }
 
 func mergeCapabilities(a, b Capabilities) Capabilities {
+	unprovided := func(v string) bool {
+		return v == "" || NormalizeStatus(v) == string(StatusUnavailable)
+	}
 	combine := func(x, y string) string {
-		if x == "" {
+		if unprovided(x) {
+			if unprovided(y) {
+				return string(StatusUnavailable)
+			}
 			return y
 		}
-		if y == "" {
+		if unprovided(y) {
 			return x
 		}
 		return WeakestStatus(x, y)

@@ -205,3 +205,24 @@ func TestAdapterNegotiationAndSynthetic(t *testing.T) {
 		t.Fatalf("失败响应不得通过校验")
 	}
 }
+func TestMergeUnavailableDoesNotDowngradeComplete(t *testing.T) {
+	base := New("typescript")
+	base.Adapter = Adapter{Name: "a", Version: "1", Protocol: ProtocolName}
+	base.Toolchain = Toolchain{Name: "tsc", Digest: testDigest}
+	base.Context = Context{Root: "."}
+	base.Capabilities = Capabilities{Syntax: "complete", ResolvedCalls: "unavailable", CallGraph: "partial"}
+	base.Coverage = Coverage{DiscoveredFiles: 1, AnalyzedFiles: 1}
+	extra := New("typescript")
+	extra.Adapter = Adapter{Name: "b", Version: "1", Protocol: ProtocolName}
+	extra.Toolchain = Toolchain{Name: "tsc", Digest: testDigest}
+	extra.Context = Context{Root: "."}
+	extra.Capabilities = Capabilities{Syntax: "complete", ResolvedCalls: "complete", CallGraph: "complete"}
+	extra.Coverage = Coverage{DiscoveredFiles: 1, AnalyzedFiles: 1}
+	merged, issues := Merge(base, extra)
+	if len(issues) > 0 {
+		t.Fatalf("无冲突合并不应产生问题: %v", issues)
+	}
+	if merged.Capabilities.ResolvedCalls != "complete" || merged.Capabilities.CallGraph != "partial" {
+		t.Fatalf("合并能力状态异常: %+v", merged.Capabilities)
+	}
+}
