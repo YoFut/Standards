@@ -416,7 +416,8 @@ func TestW03AnalysisModes(t *testing.T) {
 func TestW05VersionSelectionAndNoDownload(t *testing.T) {
 	t.Run("模块最低版本不满足", func(t *testing.T) {
 		dir := newGoModule(t)
-		writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo 1.26.9\n")
+		futureVersion := nextMajorGoVersion()
+		writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo "+futureVersion+"\n")
 		writeFile(t, dir, "service.go", "package p\nfunc F() error { return nil }\n")
 		initStarter(t, dir)
 		before := mustRead(t, filepath.Join(dir, "go.mod"))
@@ -428,14 +429,14 @@ func TestW05VersionSelectionAndNoDownload(t *testing.T) {
 				reason = re.Reason
 			}
 		}
-		if !strings.Contains(reason, "1.26.9") || !strings.Contains(reason, "低于项目最低要求") {
+		if !strings.Contains(reason, futureVersion) || !strings.Contains(reason, "低于项目最低要求") {
 			t.Fatalf("解析结果应说明项目最低版本淘汰: %q", reason)
 		}
 		docRes := runYofut(t, dir, nil, "doctor", "--deep", "--mode", "auto", "--format", "json", "--root", dir)
 		if docRes.Exit != 2 {
 			t.Fatalf("doctor --deep 无兼容工具应返回 2: %d %s", docRes.Exit, docRes.Stdout)
 		}
-		mustContains(t, "doctor 同根因", docRes.Stdout, "1.26.9")
+		mustContains(t, "doctor 同根因", docRes.Stdout, futureVersion)
 		if mustRead(t, filepath.Join(dir, "go.mod")) != before {
 			t.Fatal("不得改写项目 go.mod")
 		}
@@ -580,11 +581,12 @@ func main(){
 // W07：两个 go.mod + go.work + 导入别名与同名局部值（真实 Go 1.22 运行；1.27.x 另记未验证）。
 func TestW07WorkspaceGoAliasAndScope(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "a/go.mod", "module example.com/a\n\ngo 1.22\n")
+	curGo := currentGoSeries()
+	writeFile(t, root, "a/go.mod", "module example.com/a\n\ngo "+curGo+"\n")
 	writeFile(t, root, "a/a.go", "package a\nimport out \"fmt\"\nfunc A(){ out.Println(\"x\") }\n")
-	writeFile(t, root, "b/go.mod", "module example.com/b\n\ngo 1.22\n")
+	writeFile(t, root, "b/go.mod", "module example.com/b\n\ngo "+curGo+"\n")
 	writeFile(t, root, "b/b.go", "package b\nimport out \"fmt\"\nvar _ = out.Sprint\nfunc B(){ out := struct{ Println func(string) }{func(string){}}; out.Println(\"local\") }\n")
-	writeFile(t, root, "go.work", "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n")
+	writeFile(t, root, "go.work", "go "+curGo+"\n\nuse (\n\t./a\n\t./b\n)\n")
 	writeFile(t, root, ".yofut.toml", `schema = 2
 [workspace]
 name = "w7"
@@ -901,7 +903,8 @@ func TestW12CompileDatabaseSafety(t *testing.T) {
 // W13：旧锁、范围锁、精确锁与显式迁移差异。
 func TestW13LockStrategiesAndMigration(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "go.mod", "module example.com/demo\n\ngo 1.22\n")
+	curGo := currentGoSeries()
+	writeFile(t, root, "go.mod", "module example.com/demo\n\ngo "+curGo+"\n")
 	writeFile(t, root, "service.go", "package p\nfunc F() error { return nil }\n")
 	writeFile(t, root, ".yofut.toml", `schema = 2
 [workspace]
@@ -917,7 +920,7 @@ include = ["**/*.go"]
 exclude = []
 
 [projects.toolchain]
-go = "1.22.x"
+go = "`+curGo+`.x"
 `)
 	// 范围锁。
 	res := runYofut(t, root, nil, "lock", "--update", "--strategy", "range", "--format", "json", "--root", root)

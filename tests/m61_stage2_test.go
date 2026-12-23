@@ -134,7 +134,7 @@ func mustReadBytes(t *testing.T, p string) []byte {
 func TestX06TypeOnlyDiagnosticsAndFix(t *testing.T) {
 	// Go 类型错误（go/parser 无法发现）。
 	dir := t.TempDir()
-	writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo 1.22\n")
+	writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo "+currentGoSeries()+"\n")
 	writeFile(t, dir, "service.go", "package p\nfunc F() int {\n\tvar x int = \"bad\"\n\treturn x\n}\n")
 	writeFile(t, dir, ".yofut.toml", "schema = 1\nextends = [\"starter-go\"]\n\n[project]\nname = \"demo\"\ninclude = [\"**/*.go\"]\nexclude = []\n")
 	res := runYofut(t, dir, nil, "check", "--mode", "native", "--format", "json", "--root", dir)

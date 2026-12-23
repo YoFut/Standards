@@ -135,10 +135,20 @@ func writeFile(t *testing.T, dir, rel, content string) string {
 }
 
 // newGoModule 创建带 go.mod 的临时 Go 模块目录。
+// currentGoSeries 返回当前运行 Go 的主次版本，供测试夹具保持与运行工具链同系列。
+func currentGoSeries() string {
+	v := strings.TrimPrefix(runtime.Version(), "go")
+	parts := strings.Split(v, ".")
+	if len(parts) >= 2 {
+		return parts[0] + "." + parts[1]
+	}
+	return "1.26"
+}
+
 func newGoModule(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo 1.22\n")
+	writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo "+currentGoSeries()+"\n")
 	return dir
 }
 
@@ -301,3 +311,15 @@ const TSCONFIG = `{
   }
 }
 `
+
+// nextMajorGoVersion 返回当前 Go 系列的下一主/次版本（用于测试“最低版本高于本机工具”）。
+func nextMajorGoVersion() string {
+	parts := strings.Split(currentGoSeries(), ".")
+	if len(parts) == 2 {
+		var major, minor int
+		if _, err := fmt.Sscanf(parts[0]+"."+parts[1], "%d.%d", &major, &minor); err == nil {
+			return fmt.Sprintf("%d.%d.0", major, minor+1)
+		}
+	}
+	return "99.0.0"
+}

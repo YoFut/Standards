@@ -681,7 +681,7 @@ func TestX19X20X21RustCustomToolchain(t *testing.T) {
 		"--target " + target,
 		"RUSTUP_HOME=" + filepath.Join(absRoot, ".tools", "rustup"),
 		"CARGO_HOME=" + filepath.Join(absRoot, ".tools", "cargo"),
-		"RUSTC=" + rustc,
+		"RUSTC=" + realPathForTest(t, rustc),
 	} {
 		if !strings.Contains(logData, want) {
 			t.Fatalf("隔离执行环境/参数缺少 %q:\n%s", want, logData)
@@ -848,4 +848,12 @@ func TestX23RustDiagnosticDuplicateAudit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(t.TempDir(), "x23-audit.json"), auditOut, 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func realPathForTest(t *testing.T, p string) string {
+	t.Helper()
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }

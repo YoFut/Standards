@@ -34,7 +34,7 @@ func normalizeReportJSON(t *testing.T, stdout string) string {
 // TestX14CleanRepeatStabilityAndDocs 验证干净环境重复执行排序/退出码/去重稳定，以及帮助、配置与文档示例。
 func TestX14CleanRepeatStabilityAndDocs(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "go.mod", "module example.com/stable\n\ngo 1.22\n")
+	writeFile(t, dir, "go.mod", "module example.com/stable\n\ngo "+currentGoSeries()+"\n")
 	writeFile(t, dir, "service.go", "package service\nimport \"fmt\"\nfunc A(){ fmt.Println(\"x\"); panic(\"a\") }\nfunc B(){ panic(\"b\") }\n")
 	writeFile(t, dir, ".yofut.toml", "schema = 1\nextends = [\"starter-go\"]\n\n[project]\nname = \"stable\"\ninclude = [\"**/*.go\"]\nexclude = []\n")
 	var firstJSON, firstText string
