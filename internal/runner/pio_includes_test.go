@@ -27,6 +27,7 @@ func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
 	depSrc := filepath.Join(root, ".pio", "libdeps", "demo", "Dep", "src")
 	touchFile(t, filepath.Join(compInc, "audio_engine.h"), "//")
 	touchFile(t, filepath.Join(libSrc, "local.h"), "//")
+	touchFile(t, filepath.Join(root, "lib", "LocalLib", "qrcodegen.h"), "//")
 	touchFile(t, filepath.Join(depSrc, "dep.h"), "//")
 	touchFile(t, filepath.Join(root, "include", "keep.h"), "//")
 	touchFile(t, filepath.Join(root, "src", "main.cpp"), "#include <soc/soc_caps.h>\n#include <freertos/FreeRTOS.h>\n#include <mbedtls/sha256.h>\n#include <cJSON.h>\n#include \"FreeRTOSConfig.h\"\nint x;\n")
@@ -63,7 +64,7 @@ func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
 		}
 		return false
 	}
-	for _, want := range []string{filepath.Join(root, "include"), compInc, libSrc, depSrc, freertos, cjson, sdkconfig, socInc, mbedInc, freertosConfig} {
+	for _, want := range []string{filepath.Join(root, "include"), compInc, libSrc, filepath.Join(root, "lib", "LocalLib"), depSrc, freertos, cjson, sdkconfig, socInc, mbedInc, freertosConfig} {
 		if !has(want) {
 			t.Fatalf("include 目录缺失 %s\n全部: %v", want, ctx.IncludeDirs)
 		}
@@ -92,5 +93,36 @@ board_build.arduino.memory_type = qio_qspi
 	}
 	if len(e.LibExtraDirs) != 1 || e.LibExtraDirs[0] != "components" {
 		t.Fatalf("lib_extra_dirs 未解析: %+v", e.LibExtraDirs)
+	}
+}
+
+func TestPIOBuildSrcFilterSelectsEnvironment(t *testing.T) {
+	if !buildSrcFilterAllows([]string{"+<revc/*.cpp>", "+<ble_frames.cpp>", "-<demo/*>"}, "src/revc/main.cpp") {
+		t.Fatal("revc 文件应选中")
+	}
+	if buildSrcFilterAllows([]string{"+<revc/*.cpp>", "+<ble_frames.cpp>"}, "src/demo/main.cpp") {
+		t.Fatal("未匹配正include 的文件应排除")
+	}
+	if !buildSrcFilterAllows([]string{"-<demo/*>"}, "src/revc/main.cpp") {
+		t.Fatal("仅排除规则时其余文件应保留")
+	}
+	if !buildSrcFilterAllows([]string{"+<revc/*.cpp>"}, "components/x/src/a.cpp") {
+		t.Fatal("src 之外组件文件不受 build_src_filter 限制")
+	}
+	pio := &PIOInfo{
+		Primary: &PIOEnv{Name: "revc", BuildSrcFilter: []string{"+<revc/*.cpp>"}, Active: true},
+		Envs: []PIOEnv{
+			{Name: "demo", BuildSrcFilter: []string{"+<demo/*.cpp>"}},
+			{Name: "revc", BuildSrcFilter: []string{"+<revc/*.cpp>"}, Active: true},
+		},
+	}
+	if env := selectPIOEnvForFile("src/demo/app.cpp", pio); env == nil || env.Name != "demo" {
+		t.Fatalf("demo 源文件应选择 demo 环境: %+v", env)
+	}
+	if env := selectPIOEnvForFile("src/revc/main.cpp", pio); env == nil || env.Name != "revc" {
+		t.Fatalf("revc 源文件应保持主环境: %+v", env)
+	}
+	if env := selectPIOEnvForFile("components/a/src/a.cpp", pio); env == nil || env.Name != "revc" {
+		t.Fatalf("组件文件应使用主环境: %+v", env)
 	}
 }
