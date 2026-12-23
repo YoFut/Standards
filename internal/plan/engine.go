@@ -411,9 +411,11 @@ func applyStepFilter(step Step, rel string) bool {
 			return true
 		}
 		matchedAny := false
-		for _, v := range byCase {
-			if s, ok := v.(string); ok && matchGlob(s, rel) {
-				matchedAny = true
+		for caseName := range byCase {
+			for _, g := range fileGlobsForCase(step.Args, caseName) {
+				if matchGlob(g, rel) {
+					matchedAny = true
+				}
 			}
 		}
 		if !matchedAny {

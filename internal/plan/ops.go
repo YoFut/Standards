@@ -306,13 +306,37 @@ type symMatch struct {
 	Kind   string // "", placement-new, fixed-array
 }
 
-func fileGlobForCase(args map[string]any, caseName string) string {
+func fileGlobsForCase(args map[string]any, caseName string) []string {
 	byCase := argMap(args, "byCase")
 	if byCase == nil {
-		return ""
+		return nil
 	}
-	if s, ok := byCase[caseName].(string); ok {
-		return s
+	// symbol.forbid 在无 counters 时 byCase 数组表示符号模式，不是文件分组。
+	if _, hasCounters := args["counters"]; !hasCounters {
+		if _, ok := byCase[caseName].(string); !ok {
+			return nil
+		}
+	}
+	switch v := byCase[caseName].(type) {
+	case string:
+		if v == "" {
+			return nil
+		}
+		return []string{v}
+	case []any:
+		if list, err := toStringList(v); err == nil {
+			return list
+		}
+	case []string:
+		return v
+	}
+	return nil
+}
+
+func fileGlobForCase(args map[string]any, caseName string) string {
+	globs := fileGlobsForCase(args, caseName)
+	if len(globs) > 0 {
+		return globs[0]
 	}
 	return ""
 }
@@ -716,10 +740,10 @@ func opSymbolForbid(step Step, files []string, ctx Context) stepResult {
 		}
 	}
 	for _, caseName := range step.Cases {
-		glob := fileGlobForCase(args, caseName)
+		globs := fileGlobsForCase(args, caseName)
 		var caseFiles []string
 		for _, rel := range files {
-			if glob != "" && !matchGlob(glob, rel) {
+			if len(globs) > 0 && !matchAny(globs, rel) {
 				continue
 			}
 			if len(stepInclude) > 0 && !matchAny(stepInclude, rel) {
@@ -730,8 +754,8 @@ func opSymbolForbid(step Step, files []string, ctx Context) stepResult {
 		src, issues := loadFiles(caseFiles, ctx)
 		res.Issues = append(res.Issues, issues...)
 		if len(src) == 0 {
-			if glob != "" && len(files) > 0 {
-				res.fail("scope_empty", caseName, "文件分组未匹配到源码: "+glob)
+			if len(globs) > 0 && len(files) > 0 {
+				res.fail("scope_empty", caseName, "文件分组未匹配到源码: "+strings.Join(globs, ", "))
 			} else if len(files) == 0 {
 				res.fail("scope_empty", caseName, "计划作用域未解析到可分析源码")
 			}
@@ -1163,10 +1187,10 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 	for _, caseName := range step.Cases {
 		caseFiles := files
 		if byCase != nil {
-			if g, ok := byCase[caseName].(string); ok {
+			if globs := fileGlobsForCase(args, caseName); len(globs) > 0 {
 				caseFiles = nil
 				for _, rel := range files {
-					if matchGlob(g, rel) {
+					if matchAny(globs, rel) {
 						caseFiles = append(caseFiles, rel)
 					}
 				}

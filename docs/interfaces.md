@@ -166,6 +166,7 @@ exclude = ["vendor/**"]
 ## M6.2 本地分析计划与嵌入式复验
 
 - 计划契约：本地策略根 `plans/<ID>.json`（schema=1，仅同来源、同 ID、facts-v1 规则）。严格解析（≤1 MiB、深度 32、步骤 ≤256，拒绝未知字段/重复键/浮点/危险 glob）：`include` 非空且只能缩小目标范围；`steps` 非空，每步固定 `op/cases/args/outputs`；所有规则场景不重不漏分派一次；`outputs[case]` 字段集合精确等于该场景断言字段与 `same/different` 右字段并集；空 `cases` 表示补充静态检查（违规直接关联原规则 ID）；`example` 仅允许 path/hit/pass 字符串且不参与生产执行。
+- `byCase` 文件分组既支持单个相对 glob 字符串，也支持字符串数组（同一场景合并多个模块路径）；`symbol.forbid` 无 `counters` 时 `byCase` 数组仍表示符号模式。
 - 受限操作：`call.argument`、`call.exempt`、`symbol.exempt`、`symbol.forbid`、`module.edges`、`graph.reachable`、`flow.cast`、`flow.sinks`、`flow.dominates`、`flow.parser`、`flow.guard`、`flow.lifecycle`、`flow.mapping`、`abi.signature`、`artifact.digest/layout/image/link`、`evidence.bound`。不支持的操作/参数/证明能力显式失败；空对象集、未知调用链、缺失批准清单/基线/谓词不得填 0 通过，可信命中仍保留。
 - 批准输入清单：`<policy root>/inputs/manifest.json`，schema=1，`inputs[{name,path,digest,kind}]`；路径须为工作区内普通文件且摘要真实匹配；`kind` 区分 `elf/map/csv/json/manifest/digest-manifest/files/text`。产物操作只读取该清单批准的文件；`baseline=approved`、`allowlist`、批准入口集合等按名称引用清单或 `<ruleID>-baseline`。
 - 证据与缺口：缺文件 `evidence_missing`、文件/记录损坏 `evidence_corrupt`、采集器未批准 `collector_unapproved`、规则/源码摘要过期 `evidence_expired`、路径/摘要/结构非法 `evidence_invalid`、缺批准输入 `input_missing`、缺基线 `baseline_missing`、空作用域 `scope_empty`、未知边 `unknown_edges`、守卫不可证明 `guard_unproven` 等；覆盖层保留顶层 `evidence_incomplete` 兼容值，原因文本与 failure `reasonCode` 给出具体码。文件级缺口每规则聚合一次，不逐场景级联；缺场景时保留其他可信场景命中；缺失/不可信证据绝不对空输入求值。
