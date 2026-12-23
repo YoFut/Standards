@@ -1,0 +1,89 @@
+// 本文件验证 PlatformIO 组件/库/SDK include 发现与 platformio.ini 解析。
+package runner
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func touchFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
+	root := t.TempDir()
+	pkgRoot := t.TempDir()
+	t.Setenv("PLATFORMIO_PACKAGES_DIR", pkgRoot)
+	// 项目组件/库目录。
+	compInc := filepath.Join(root, "components", "revc_audio", "include")
+	libSrc := filepath.Join(root, "lib", "LocalLib", "src")
+	depSrc := filepath.Join(root, ".pio", "libdeps", "demo", "Dep", "src")
+	touchFile(t, filepath.Join(compInc, "audio_engine.h"), "//")
+	touchFile(t, filepath.Join(libSrc, "local.h"), "//")
+	touchFile(t, filepath.Join(depSrc, "dep.h"), "//")
+	touchFile(t, filepath.Join(root, "include", "keep.h"), "//")
+	// 框架包与 SDK 头。
+	fw := filepath.Join(pkgRoot, "framework-arduinoespressif32")
+	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")
+	touchFile(t, filepath.Join(fw, "variants", "esp32s3", "pins.h"), "//")
+	freertos := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "freertos", "include")
+	cjson := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "json", "cJSON")
+	sdkconfig := filepath.Join(fw, "tools", "sdk", "esp32s3", "qio_qspi", "include")
+	touchFile(t, filepath.Join(freertos, "freertos", "FreeRTOS.h"), "//")
+	touchFile(t, filepath.Join(cjson, "cJSON.h"), "//")
+	touchFile(t, filepath.Join(sdkconfig, "sdkconfig.h"), "//")
+
+	env := &PIOEnv{
+		Name: "demo", Framework: []string{"arduino"}, MCU: "esp32s3", Variant: "esp32s3",
+		MemoryType: "qio_qspi", LibExtraDirs: []string{"components"},
+	}
+	ctx := BuildPIOCompileContext(root, &PIOInfo{Root: root}, env)
+	if ctx.MissingFramework != "" {
+		t.Fatalf("框架解析不应缺失: %s", ctx.MissingFramework)
+	}
+	has := func(dir string) bool {
+		for _, d := range ctx.IncludeDirs {
+			if samePathFold(d, dir) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range []string{filepath.Join(root, "include"), compInc, libSrc, depSrc, freertos, cjson, sdkconfig} {
+		if !has(want) {
+			t.Fatalf("include 目录缺失 %s\n全部: %v", want, ctx.IncludeDirs)
+		}
+	}
+}
+
+func TestParsePlatformIOMemoryTypeAndLibExtraDirs(t *testing.T) {
+	root := t.TempDir()
+	touchFile(t, filepath.Join(root, "platformio.ini"), `[env:demo]
+platform = espressif32
+board = demo-board
+framework = arduino
+lib_extra_dirs = components
+board_build.arduino.memory_type = qio_qspi
+`)
+	info, err := ParsePlatformIO(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Envs) != 1 {
+		t.Fatalf("环境数量异常: %+v", info.Envs)
+	}
+	e := info.Envs[0]
+	if e.MemoryType != "qio_qspi" {
+		t.Fatalf("memory_type 未解析: %+v", e)
+	}
+	if len(e.LibExtraDirs) != 1 || e.LibExtraDirs[0] != "components" {
+		t.Fatalf("lib_extra_dirs 未解析: %+v", e.LibExtraDirs)
+	}
+}

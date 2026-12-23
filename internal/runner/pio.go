@@ -35,6 +35,8 @@ type PIOEnv struct {
 	BuildFlags       []string
 	BuildUnflags     []string
 	PlatformPackages []string
+	MemoryType       string
+	LibExtraDirs     []string
 	Active           bool
 }
 
@@ -156,7 +158,7 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		// 子配置覆盖标量；列表字段拼接父后子。
 		for _, k := range raw.Order {
 			switch k {
-			case "build_flags", "build_unflags", "platform_packages":
+			case "build_flags", "build_unflags", "platform_packages", "lib_extra_dirs":
 				if v := raw.Keys[k]; v != "" {
 					lists[k] = append(lists[k], v)
 				}
@@ -176,7 +178,7 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 					merged[k] = v
 				}
 			}
-			for _, k := range []string{"build_flags", "build_unflags", "platform_packages"} {
+			for _, k := range []string{"build_flags", "build_unflags", "platform_packages", "lib_extra_dirs"} {
 				if v := global.Keys[k]; v != "" {
 					lists[k] = append([]string{v}, lists[k]...)
 				}
@@ -198,6 +200,8 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 					expandedLists[k] = append(expandedLists[k], splitListTokens([]string{exp})...)
 				case "platform_packages":
 					expandedLists[k] = append(expandedLists[k], splitCommaList([]string{exp})...)
+				case "lib_extra_dirs":
+					expandedLists[k] = append(expandedLists[k], splitListTokens([]string{exp})...)
 				default:
 					expandedLists[k] = append(expandedLists[k], exp)
 				}
@@ -212,6 +216,8 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		env.BuildFlags = splitListTokens(lists["build_flags"])
 		env.BuildUnflags = splitListTokens(lists["build_unflags"])
 		env.PlatformPackages = splitCommaList(lists["platform_packages"])
+		env.MemoryType = strings.TrimSpace(merged["board_build.arduino.memory_type"])
+		env.LibExtraDirs = splitListTokens(lists["lib_extra_dirs"])
 		board, berr := resolvePIOBoard(rootAbs, env.Board, info.BoardsDirs)
 		if berr != nil {
 			info.Warnings = append(info.Warnings, fmt.Sprintf("环境 %s: %v", name, berr))
@@ -759,6 +765,77 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 			ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
 		}
 	}
+	// 项目组件/库目录：PlatformIO lib_extra_dirs（如 components）与常见 components/lib 布局。
+	extraBases := make([]string, 0, len(env.LibExtraDirs)+3)
+	for _, raw := range env.LibExtraDirs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || strings.HasPrefix(clean, "${") {
+			continue
+		}
+		abs := clean
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(rootAbs, filepath.FromSlash(clean))
+		}
+		abs = filepath.Clean(abs)
+		if withinRootAbs(rootAbs, abs) && isDir(abs) {
+			extraBases = appendUnique(extraBases, abs)
+			allowedRoots = append(allowedRoots, abs)
+		}
+	}
+	for _, rel := range []string{"components", "lib", "libs"} {
+		abs := filepath.Join(rootAbs, rel)
+		if isDir(abs) {
+			extraBases = appendUnique(extraBases, abs)
+		}
+	}
+	for _, base := range extraBases {
+		entries, rerr := os.ReadDir(base)
+		if rerr != nil {
+			if isDir(base) {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, base)
+			}
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			comp := filepath.Join(base, e.Name())
+			for _, sub := range []string{"include", "src"} {
+				if d := filepath.Join(comp, sub); isDir(d) {
+					ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
+				}
+			}
+		}
+	}
+	// .pio/libdeps/<env>/<lib> 依赖库 include/src。
+	if libdeps, lerr := os.ReadDir(filepath.Join(rootAbs, ".pio", "libdeps")); lerr == nil {
+		for _, envDir := range libdeps {
+			if !envDir.IsDir() {
+				continue
+			}
+			envPath := filepath.Join(rootAbs, ".pio", "libdeps", envDir.Name())
+			libs, rerr := os.ReadDir(envPath)
+			if rerr != nil {
+				continue
+			}
+			for _, lib := range libs {
+				if !lib.IsDir() {
+					continue
+				}
+				libPath := filepath.Join(envPath, lib.Name())
+				for _, sub := range []string{"include", "src", ""} {
+					d := libPath
+					if sub != "" {
+						d = filepath.Join(libPath, sub)
+					}
+					if isDir(d) {
+						ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
+					}
+				}
+			}
+		}
+	}
 	// 框架头文件与宏。
 	fwDirs, missing := resolveFrameworkDirs(pkgRoots, env)
 	if missing != "" {
@@ -1005,6 +1082,96 @@ func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
 			dirs = append(dirs, cand)
 		}
 	}
+	for _, d := range collectArduinoSDKIncludeDirs(pkg, env) {
+		dirs = appendUnique(dirs, d)
+	}
+	return dirs
+}
+
+// collectArduinoSDKIncludeDirs 收集 ESP32 Arduino SDK 组件头目录与 sdkconfig 头目录。
+//
+// PlatformIO 构建会生成大量 -I；这里只读框架包内实际存在的头文件目录，
+// 覆盖 freertos/include、driver/include、json/cJSON 以及 memory_type 对应的 sdkconfig.h。
+func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
+	mcu := strings.ToLower(strings.TrimSpace(env.MCU))
+	mcu = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcu)
+	if mcu == "" {
+		return nil
+	}
+	sdk := filepath.Join(pkg, "tools", "sdk", mcu)
+	if !isDir(sdk) {
+		return nil
+	}
+	var dirs []string
+	incRoot := filepath.Join(sdk, "include")
+	if isDir(incRoot) {
+		seen := map[string]bool{}
+		var walk func(dir string, depth int)
+		walk = func(dir string, depth int) {
+			entries, rerr := os.ReadDir(dir)
+			if rerr != nil {
+				return
+			}
+			hasHeader := false
+			for _, e := range entries {
+				if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".h") {
+					hasHeader = true
+					break
+				}
+			}
+			if hasHeader && !seen[dir] {
+				seen[dir] = true
+				dirs = append(dirs, dir)
+				// 嵌套头目录（如 freertos/include/freertos/FreeRTOS.h）需要其 include 根。
+				anc := dir
+				for i := 0; i < 4; i++ {
+					anc = filepath.Dir(anc)
+					if strings.EqualFold(filepath.Base(anc), "include") && !seen[anc] {
+						seen[anc] = true
+						dirs = append(dirs, anc)
+						break
+					}
+				}
+			}
+			if depth >= 3 {
+				return
+			}
+			for _, e := range entries {
+				if e.IsDir() {
+					walk(filepath.Join(dir, e.Name()), depth+1)
+				}
+			}
+		}
+		walk(incRoot, 0)
+	}
+	mem := strings.ToLower(strings.TrimSpace(env.MemoryType))
+	if mem != "" {
+		cand := filepath.Join(sdk, mem, "include")
+		if isDir(cand) {
+			dirs = appendUnique(dirs, cand)
+		}
+	}
+	entries, rerr := os.ReadDir(sdk)
+	if rerr == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		if isDir(filepath.Join(sdk, "qio_qspi", "include")) {
+			dirs = appendUnique(dirs, filepath.Join(sdk, "qio_qspi", "include"))
+		}
+		for _, n := range names {
+			cand := filepath.Join(sdk, n, "include")
+			if isDir(cand) && fileExists(filepath.Join(cand, "sdkconfig.h")) {
+				dirs = appendUnique(dirs, cand)
+				break
+			}
+		}
+	}
+	sort.Strings(dirs)
 	return dirs
 }
 
