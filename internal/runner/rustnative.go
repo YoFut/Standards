@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -229,7 +228,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		if dir != "." {
 			srcRoot = filepath.Join(root, filepath.FromSlash(dir))
 		}
-		workDir, cleanup, copyErr := copyRustProject(srcRoot)
+		workDir, cleanup, copyErr := copyRustProject(root, srcRoot)
 		if copyErr != nil {
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "准备隔离 Rust 构建目录失败: " + copyErr.Error()})
 			continue
@@ -251,7 +250,8 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "读取 cargo clippy 输出管道失败: " + err.Error(), ReasonCode: "tool_crashed"})
 			continue
 		}
-		cmd.Stderr = io.Discard
+		stderrBuf := &syncLimitedBuffer{limit: 256 * 1024}
+		cmd.Stderr = stderrBuf
 		if err := cmd.Start(); err != nil {
 			cancel()
 			cleanup()
@@ -365,10 +365,15 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		if sawNonEmpty && !sawJSON {
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "cargo clippy 输出不是有效 JSON 协议", ReasonCode: "tool_crashed"})
 		}
+		stderrText := strings.TrimSpace(stderrBuf.String())
 		if runCtx.Err() == context.DeadlineExceeded {
 			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "cargo clippy 执行超时", ReasonCode: "tool_timeout"})
 		} else if waitErr != nil && !sawError {
-			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: "cargo clippy 执行失败: " + waitErr.Error(), ReasonCode: "tool_crashed"})
+			msg := "cargo clippy 执行失败: " + waitErr.Error()
+			if stderrText != "" {
+				msg += "；stderr: " + truncateText(strings.ReplaceAll(stderrText, "\n", " | "), 400)
+			}
+			res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: msg, ReasonCode: "tool_crashed"})
 		}
 		exitCode := 0
 		if waitErr != nil {
@@ -404,6 +409,9 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			execEv.ParseStatus, execEv.FailureCode = "invalid_json", "tool_crashed"
 		case waitErr != nil && !sawError:
 			execEv.ParseStatus, execEv.FailureCode = "failed", "tool_crashed"
+			if stderrText != "" {
+				execEv.Reason = truncateText(strings.ReplaceAll(stderrText, "\n", " | "), 240)
+			}
 		case sawError:
 			execEv.ParseStatus = "diagnostics"
 		default:

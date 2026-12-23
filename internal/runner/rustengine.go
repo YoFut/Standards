@@ -464,19 +464,61 @@ func rustFindLargeArrays(src []byte, limit int) []rustTokenPos {
 }
 
 // copyRustProject 将 Rust 项目目录（含 workspace 成员）复制到隔离临时目录，排除构建缓存与版本库。
-func copyRustProject(root string) (string, func(), error) {
-	dst, err := os.MkdirTemp("", "yofut-rust-copy-")
+//
+// 若 .cargo/config.toml 引用了项目内相对 vendor 目录（如 ../.tools/rust_vendor），
+// 会按相同相对布局复制进隔离根，避免临时目录破坏相对路径；项目外路径不复制。
+func copyRustProject(projectRoot, srcRoot string) (string, func(), error) {
+	base, err := os.MkdirTemp("", "yofut-rust-copy-")
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dst) }
+	cleanup := func() { _ = os.RemoveAll(base) }
+	relDir, rerr := filepath.Rel(projectRoot, srcRoot)
+	if rerr != nil || relDir == "." || relDir == "" {
+		relDir = filepath.Base(filepath.Clean(srcRoot))
+	}
+	workDir := filepath.Join(base, relDir)
+	if err := copyRustTree(srcRoot, workDir); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	// 复制 .cargo/config.toml 引用的项目内相对 vendor 目录。
+	cfgData, cfgErr := os.ReadFile(filepath.Join(srcRoot, ".cargo", "config.toml"))
+	if cfgErr == nil {
+		dirRe := regexp.MustCompile(`(?m)^\s*directory\s*=\s*"([^"]+)"`)
+		seen := map[string]bool{}
+		for _, m := range dirRe.FindAllStringSubmatch(string(cfgData), -1) {
+			rel := strings.TrimSpace(m[1])
+			if rel == "" || filepath.IsAbs(rel) || strings.Contains(rel, "://") {
+				continue
+			}
+			srcVendor := filepath.Clean(filepath.Join(srcRoot, filepath.FromSlash(rel)))
+			if seen[srcVendor] || !isDir(srcVendor) || !withinRootAbs(projectRoot, srcVendor) {
+				continue
+			}
+			seen[srcVendor] = true
+			dstVendor := filepath.Clean(filepath.Join(workDir, filepath.FromSlash(rel)))
+			if !withinRootAbs(base, dstVendor) {
+				continue
+			}
+			if cerr := copyRustTree(srcVendor, dstVendor); cerr != nil {
+				cleanup()
+				return "", nil, cerr
+			}
+		}
+	}
+	return workDir, cleanup, nil
+}
+
+// copyRustTree 复制目录树到目标目录，排除构建缓存、版本库与符号链接。
+func copyRustTree(src, dst string) error {
 	skip := map[string]bool{".git": true, "target": true, "node_modules": true, ".yofut": true, ".pio": true, "dist": true, "build": true}
-	err = filepath.WalkDir(root, func(p string, d os.DirEntry, werr error) error {
+	return filepath.WalkDir(src, func(p string, d os.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
-		if p == root {
-			return nil
+		if p == src {
+			return os.MkdirAll(dst, 0o755)
 		}
 		if d.IsDir() && skip[d.Name()] {
 			return filepath.SkipDir
@@ -491,7 +533,7 @@ func copyRustProject(root string) (string, func(), error) {
 			}
 			return nil
 		}
-		rel, rerr := filepath.Rel(root, p)
+		rel, rerr := filepath.Rel(src, p)
 		if rerr != nil {
 			return rerr
 		}
@@ -511,11 +553,6 @@ func copyRustProject(root string) (string, func(), error) {
 		}
 		return os.WriteFile(target, data, 0o644)
 	})
-	if err != nil {
-		cleanup()
-		return "", nil, err
-	}
-	return dst, cleanup, nil
 }
 
 // 仅排除父模块明确声明为 cfg(test) 的外部 tests.rs，不能只看文件名。
