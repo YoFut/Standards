@@ -330,11 +330,21 @@ assertions_json = '''[
   "example": {"path":"src/parser.mjs","hit":"v.getUint32(0)","pass":"v.getUint32(0,true)"}
 }`
 	dir, _ := setupPlanProject(t, rule, plan)
+	// default static: static violation exit1; evidence step deferred without failure
 	res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if res.Exit != 1 {
+		t.Fatalf("default static exit=%d\n%s", res.Exit, res.Stdout)
+	}
+	rep := parseM61(t, res.Stdout)
+	if len(rep.Diagnostics) == 0 || len(rep.Failures) != 0 {
+		t.Fatalf("static diagnostics kept and deferred adds no failure: %+v", rep.Failures)
+	}
+	enableReleaseProfile(t, dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	if res.Exit != 2 {
 		t.Fatalf("强制规则缺生产证据应退出 2: exit=%d\n%s", res.Exit, res.Stdout)
 	}
-	rep := parseM61(t, res.Stdout)
+	rep = parseM61(t, res.Stdout)
 	if len(rep.Diagnostics) == 0 {
 		t.Fatalf("缺证据时静态命中仍需保留: %+v", rep)
 	}

@@ -454,7 +454,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 func topIssueCode(codes, issues []string) string {
 	priority := []string{
 		"evidence_missing", "evidence_corrupt", "collector_unapproved", "evidence_expired",
-		"evidence_invalid", "input_missing", "input_corrupt", "input_invalid", "baseline_missing",
+		"evidence_invalid", "evidence_unbound", "input_missing", "input_corrupt", "input_invalid", "baseline_missing",
 		"scope_empty", "root_missing", "unknown_edges", "guard_unproven", "field_missing",
 		"scenario_unresolved", "metric_missing", "metric_unsupported",
 	}

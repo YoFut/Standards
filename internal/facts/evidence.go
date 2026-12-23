@@ -241,109 +241,117 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 		}
 	}
 	if len(rawRecord) > 0 {
-		rawTree, rawIssues, rawErr := parseStrictJSON(rawRecord)
-		if len(rawIssues) > 0 || rawErr != nil {
-			if len(rawIssues) > 0 {
-				res.issue("evidence_invalid", "原始记录无效: "+strings.Join(rawIssues, "；"))
-			} else {
-				res.issue("evidence_invalid", "原始记录 JSON 解析失败")
+		trimmed := bytes.TrimSpace(rawRecord)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			// 旧格式非 JSON 原始记录：可读取兼容，但缺强绑定不得获得发布资格。
+			if b.RequireStrong {
+				res.issue("evidence_unbound", "证据缺少可信原始记录 request 绑定，不能用于发布")
 			}
-		} else if rawObj, ok := rawTree.(map[string]any); ok {
-			reqRaw, hasReq := rawObj["request"]
-			if !hasReq {
-				if b.RequireStrong {
-					res.issue("evidence_unbound", "证据缺少可信原始记录 request 绑定，不能用于发布")
+		} else {
+			rawTree, rawIssues, rawErr := parseStrictJSON(rawRecord)
+			if len(rawIssues) > 0 || rawErr != nil {
+				if len(rawIssues) > 0 {
+					res.issue("evidence_invalid", "原始记录无效: "+strings.Join(rawIssues, "；"))
+				} else {
+					res.issue("evidence_invalid", "原始记录 JSON 解析失败")
 				}
-			} else if reqObj, ok := reqRaw.(map[string]any); !ok {
-				res.issue("evidence_invalid", "原始记录 request 必须为对象")
-			} else {
-				allowedReq := map[string]bool{
-					"rule": true, "ruleDigest": true, "sourceDigest": true, "project": true,
-					"target": true, "planDigest": true, "scenarios": true,
-				}
-				for k := range reqObj {
-					if !allowedReq[k] {
-						res.issue("evidence_invalid", "原始记录 request 含未知字段: "+k)
+			} else if rawObj, ok := rawTree.(map[string]any); ok {
+				reqRaw, hasReq := rawObj["request"]
+				if !hasReq {
+					if b.RequireStrong {
+						res.issue("evidence_unbound", "证据缺少可信原始记录 request 绑定，不能用于发布")
 					}
-				}
-				reqStr := func(key string) string {
-					v, ok := reqObj[key].(string)
-					if !ok || strings.TrimSpace(v) == "" {
-						res.issue("evidence_invalid", "原始记录 request."+key+" 缺失或不是非空字符串")
-						return ""
+				} else if reqObj, ok := reqRaw.(map[string]any); !ok {
+					res.issue("evidence_invalid", "原始记录 request 必须为对象")
+				} else {
+					allowedReq := map[string]bool{
+						"rule": true, "ruleDigest": true, "sourceDigest": true, "project": true,
+						"target": true, "planDigest": true, "scenarios": true,
 					}
-					return v
-				}
-				rRule := reqStr("rule")
-				rRuleDigest := reqStr("ruleDigest")
-				rSource := reqStr("sourceDigest")
-				rProject := reqStr("project")
-				rTarget := reqStr("target")
-				rPlan := reqStr("planDigest")
-				if rRule != "" && rRule != spec.RuleID {
-					res.issue("evidence_invalid", "原始记录 request.rule 与当前规则不一致")
-				}
-				if rRuleDigest != "" && rRuleDigest != b.RuleDigest {
-					res.issue("evidence_expired", "原始记录 request.ruleDigest 与当前规则不一致")
-				}
-				if rSource != "" && b.SourceDigest != "" && rSource != b.SourceDigest {
-					res.issue("evidence_expired", "原始记录 request.sourceDigest 与当前源码不一致")
-				}
-				if rProject != "" && b.Project != "" && rProject != b.Project {
-					res.issue("evidence_invalid", "原始记录 request.project 与当前目标不一致")
-				}
-				if rTarget != "" && b.Target != "" && rTarget != b.Target {
-					res.issue("evidence_invalid", "原始记录 request.target 与当前目标不一致")
-				}
-				if b.PlanDigest == "" {
-					res.issue("evidence_unbound", "当前规则缺少计划摘要，无法完成原始记录 planDigest 绑定")
-				} else if rPlan != "" && rPlan != b.PlanDigest {
-					res.issue("evidence_expired", "原始记录 request.planDigest 与当前计划不一致")
-				}
-				// scenarios 必须与证据 envelope 一致的集合。
-				reqScens := map[string]bool{}
-				if arr, ok := reqObj["scenarios"].([]any); ok {
-					for _, item := range arr {
-						if sv, ok := item.(string); ok && strings.TrimSpace(sv) != "" {
-							reqScens[sv] = true
-						} else {
-							res.issue("evidence_invalid", "原始记录 request.scenarios 含非法值")
+					for k := range reqObj {
+						if !allowedReq[k] {
+							res.issue("evidence_invalid", "原始记录 request 含未知字段: "+k)
 						}
 					}
-				} else {
-					res.issue("evidence_invalid", "原始记录 request.scenarios 缺失或不是数组")
-				}
-				envScens := map[string]bool{}
-				if arr, ok := obj["scenarios"].([]any); ok {
-					for _, item := range arr {
-						if sv, ok := item.(string); ok {
-							envScens[sv] = true
+					reqStr := func(key string) string {
+						v, ok := reqObj[key].(string)
+						if !ok || strings.TrimSpace(v) == "" {
+							res.issue("evidence_invalid", "原始记录 request."+key+" 缺失或不是非空字符串")
+							return ""
+						}
+						return v
+					}
+					rRule := reqStr("rule")
+					rRuleDigest := reqStr("ruleDigest")
+					rSource := reqStr("sourceDigest")
+					rProject := reqStr("project")
+					rTarget := reqStr("target")
+					rPlan := reqStr("planDigest")
+					if rRule != "" && rRule != spec.RuleID {
+						res.issue("evidence_invalid", "原始记录 request.rule 与当前规则不一致")
+					}
+					if rRuleDigest != "" && rRuleDigest != b.RuleDigest {
+						res.issue("evidence_expired", "原始记录 request.ruleDigest 与当前规则不一致")
+					}
+					if rSource != "" && b.SourceDigest != "" && rSource != b.SourceDigest {
+						res.issue("evidence_expired", "原始记录 request.sourceDigest 与当前源码不一致")
+					}
+					if rProject != "" && b.Project != "" && rProject != b.Project {
+						res.issue("evidence_invalid", "原始记录 request.project 与当前目标不一致")
+					}
+					if rTarget != "" && b.Target != "" && rTarget != b.Target {
+						res.issue("evidence_invalid", "原始记录 request.target 与当前目标不一致")
+					}
+					if b.PlanDigest == "" {
+						res.issue("evidence_unbound", "当前规则缺少计划摘要，无法完成原始记录 planDigest 绑定")
+					} else if rPlan != "" && rPlan != b.PlanDigest {
+						res.issue("evidence_expired", "原始记录 request.planDigest 与当前计划不一致")
+					}
+					// scenarios 必须与证据 envelope 一致的集合。
+					reqScens := map[string]bool{}
+					if arr, ok := reqObj["scenarios"].([]any); ok {
+						for _, item := range arr {
+							if sv, ok := item.(string); ok && strings.TrimSpace(sv) != "" {
+								reqScens[sv] = true
+							} else {
+								res.issue("evidence_invalid", "原始记录 request.scenarios 含非法值")
+							}
+						}
+					} else {
+						res.issue("evidence_invalid", "原始记录 request.scenarios 缺失或不是数组")
+					}
+					envScens := map[string]bool{}
+					if arr, ok := obj["scenarios"].([]any); ok {
+						for _, item := range arr {
+							if sv, ok := item.(string); ok {
+								envScens[sv] = true
+							}
 						}
 					}
-				}
-				if len(reqScens) != len(envScens) {
-					res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
-				} else {
-					for k := range reqScens {
-						if !envScens[k] {
-							res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
-							break
+					if len(reqScens) != len(envScens) {
+						res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
+					} else {
+						for k := range reqScens {
+							if !envScens[k] {
+								res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
+								break
+							}
 						}
 					}
-				}
-				// facts 必须与证据 envelope 一致，拒绝替换。
-				rawFacts, hasFacts := rawObj["facts"]
-				if !hasFacts {
-					res.issue("evidence_invalid", "原始记录缺少 facts，无法核对一致性")
-				} else if envFacts, hasEnv := obj["facts"]; !hasEnv {
-					res.issue("evidence_invalid", "证据缺少 facts")
-				} else {
-					rb, rerr1 := json.Marshal(rawFacts)
-					eb, rerr2 := json.Marshal(envFacts)
-					if rerr1 != nil || rerr2 != nil || !bytes.Equal(rb, eb) {
-						res.issue("evidence_invalid", "原始记录 facts 与证据内容不一致（拒绝替换）")
-					} else if len(res.Issues) == 0 {
-						strongValid = true
+					// facts 必须与证据 envelope 一致，拒绝替换。
+					rawFacts, hasFacts := rawObj["facts"]
+					if !hasFacts {
+						res.issue("evidence_invalid", "原始记录缺少 facts，无法核对一致性")
+					} else if envFacts, hasEnv := obj["facts"]; !hasEnv {
+						res.issue("evidence_invalid", "证据缺少 facts")
+					} else {
+						rb, rerr1 := json.Marshal(rawFacts)
+						eb, rerr2 := json.Marshal(envFacts)
+						if rerr1 != nil || rerr2 != nil || !bytes.Equal(rb, eb) {
+							res.issue("evidence_invalid", "原始记录 facts 与证据内容不一致（拒绝替换）")
+						} else if len(res.Issues) == 0 {
+							strongValid = true
+						}
 					}
 				}
 			}

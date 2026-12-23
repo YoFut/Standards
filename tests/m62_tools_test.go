@@ -267,8 +267,24 @@ assertions_json = '''[{"case":"offline","field":"expected","op":"same","value":"
 	}
 	writeFile(t, dir, ".yofut.toml", "schema = 1\nextends = [\"demo/evidence\"]\n\n[project]\nname = \"evd\"\ninclude = [\"src/**\"]\nexclude = []\n\n[policy]\ndirectories = [\".yofut\"]\n")
 	writeFile(t, dir, ".yofut/profiles/demo/evidence.toml", "schema = 1\nname = \"demo/evidence\"\nextends = []\nrules = ["+strings.Join(profileRules, ", ")+"]\nrelease = false\n")
+	resDefault := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if resDefault.Exit != 0 {
+		t.Fatalf("default static deferred exit=%d\n%s", resDefault.Exit, resDefault.Stdout)
+	}
+	defRep := parseM61(t, resDefault.Stdout)
+	deferred := 0
+	for _, c := range defRep.Coverage {
+		if c.State == "deferred" {
+			deferred++
+		}
+	}
+	if deferred != 22 || len(defRep.Failures) != 0 {
+		t.Fatalf("default static should defer 22 rules without failures: deferred=%d failures=%+v", deferred, defRep.Failures)
+	}
+	writeFile(t, dir, ".yofut/profiles/demo/evidence.toml", "schema = 1\nname = \"demo/evidence\"\nextends = []\nrules = ["+strings.Join(profileRules, ", ")+"]\nrelease = true\n")
+	refreshLock(t, dir)
 	// JSON：22 条独立规则状态，故障码统一 evidence_missing。
-	res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	res := runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep := parseM61(t, res.Stdout)
 	partials := 0
 	for _, c := range rep.Coverage {
@@ -288,7 +304,7 @@ assertions_json = '''[{"case":"offline","field":"expected","op":"same","value":"
 		}
 	}
 	// 文本 plain：facts 进度只出现一次，缺失证据合并为一组摘要。
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "text", "--progress", "plain", "--root", dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "text", "--progress", "plain", "--root", dir)
 	if strings.Count(res.Stderr, "[facts.v1]") > 2 {
 		t.Fatalf("facts 进度不应逐规则输出风暴:\n%s", res.Stderr)
 	}
@@ -344,9 +360,11 @@ func TestY05EvidenceCodesAndTrustedPartialEvaluation(t *testing.T) {
 		data, _ := json.MarshalIndent(m, "", "  ")
 		writeFile(t, dir, ".yofut/evidence/EX-PLAN-001.json", string(data))
 	}
+	enableReleaseProfile(t, dir)
 	expectCode := func(name, wantCode string, expectExit int) m61Report {
 		t.Helper()
-		res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+		refreshLock(t, dir)
+		res := runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 		if res.Exit != expectExit {
 			t.Fatalf("%s 退出码期望 %d，实际 %d:\n%s", name, expectExit, res.Exit, res.Stdout)
 		}
@@ -368,6 +386,10 @@ func TestY05EvidenceCodesAndTrustedPartialEvaluation(t *testing.T) {
 			}
 		}
 		return rep
+	}
+	resDefault := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if resDefault.Exit != 0 {
+		t.Fatalf("default static deferred exit=%d\n%s", resDefault.Exit, resDefault.Stdout)
 	}
 	// 缺文件 -> evidence_missing；对空输入不求值，无命中。
 	if err := os.RemoveAll(filepath.Join(dir, ".yofut", "evidence")); err != nil {
@@ -398,7 +420,12 @@ func TestY05EvidenceCodesAndTrustedPartialEvaluation(t *testing.T) {
 		t.Fatalf("缺场景时应保留可信场景命中: %+v", rep.Diagnostics)
 	}
 	// 合法部分命中：a 命中、b 通过 -> 完整 findings 退出 1。
-	writeEvidence(`{"records":[{"case":"a","v":1},{"case":"b","v":0}]}`, nil)
+	tdig := approveFixtureTool(t, dir)
+	writeStrongEvidence(t, dir, strongEvidenceOptions{
+		RuleID: "EX-PLAN-001", Collector: "collector-a", CollectorDigest: collectorDigest, Tool: "fixture-tool", ToolDigest: tdig,
+		Project: "plan-demo", Target: "plan-demo", Scenarios: []string{"a", "b"},
+		Records: []map[string]any{{"case": "a", "v": int64(1)}, {"case": "b", "v": int64(0)}},
+	})
 	rep = expectCode("合法部分命中", "", 1)
 	if len(rep.Diagnostics) == 0 || !strings.Contains(rep.Diagnostics[0].Symbol, "a:v#") {
 		t.Fatalf("合法命中应保留: %+v", rep.Diagnostics)

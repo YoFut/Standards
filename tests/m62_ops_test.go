@@ -509,7 +509,7 @@ func TestY12Artifacts(t *testing.T) {
 		"c-layout":    {"path": "approved/c.json", "kind": "json"},
 		"rust-layout": {"path": "approved/rust.json", "kind": "json"},
 	})
-	res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	res := runReleaseCheckY12(t, dir)
 	if res.Exit != 0 {
 		t.Fatalf("双端布局一致应通过: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -518,7 +518,7 @@ func TestY12Artifacts(t *testing.T) {
 		"c-layout":    {"path": "approved/c.json", "kind": "json"},
 		"rust-layout": {"path": "approved/rust.json", "kind": "json"},
 	})
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	res = runReleaseCheckY12(t, dir)
 	if res.Exit != 1 {
 		t.Fatalf("布局不一致应命中: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -526,7 +526,7 @@ func TestY12Artifacts(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, ".yofut/inputs/manifest.json")); err != nil {
 		t.Fatal(err)
 	}
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	res = runReleaseCheckY12(t, dir)
 	if res.Exit != 2 {
 		t.Fatalf("缺批准输入清单应阻断: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -550,13 +550,13 @@ func TestY12Artifacts(t *testing.T) {
 		"src/a.c":              "int x;\n",
 	}, []string{"src/**"})
 	writeApprovedManifest(t, dDir, map[string]map[string]any{"approved-manifest": {"path": "approved/digest.json", "kind": "json"}})
-	res = runYofut(t, dDir, nil, "check", "--mode", "basic", "--format", "json", "--root", dDir)
+	res = runReleaseCheckY12(t, dDir)
 	if res.Exit != 0 {
 		t.Fatalf("摘要一致应通过: %d\n%s", res.Exit, res.Stdout)
 	}
 	writeFile(t, dDir, "approved/digest.json", `{"cases":{"manifest":{"observed":"sha256:bbbb","approved":"sha256:aaaa","entries":2}}}`)
 	writeApprovedManifest(t, dDir, map[string]map[string]any{"approved-manifest": {"path": "approved/digest.json", "kind": "json"}})
-	res = runYofut(t, dDir, nil, "check", "--mode", "basic", "--format", "json", "--root", dDir)
+	res = runReleaseCheckY12(t, dDir)
 	if res.Exit != 1 {
 		t.Fatalf("摘要不一致应命中: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -577,7 +577,7 @@ func TestY12Artifacts(t *testing.T) {
 		"release-elf":    {"path": "approved/fw.elf", "kind": "elf"},
 		"image-manifest": {"path": "approved/manifest.json", "kind": "manifest"},
 	})
-	res = runYofut(t, iHit, nil, "check", "--mode", "basic", "--format", "json", "--root", iHit)
+	res = runReleaseCheckY12(t, iHit)
 	if res.Exit != 1 {
 		t.Fatalf("镜像含候选标志应命中: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -586,7 +586,7 @@ func TestY12Artifacts(t *testing.T) {
 		"release-elf":    {"path": "approved/fw.elf", "kind": "elf"},
 		"image-manifest": {"path": "approved/manifest.json", "kind": "manifest"},
 	})
-	res = runYofut(t, iHit, nil, "check", "--mode", "basic", "--format", "json", "--root", iHit)
+	res = runReleaseCheckY12(t, iHit)
 	if res.Exit != 0 {
 		t.Fatalf("不含候选标志应通过: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -595,7 +595,7 @@ func TestY12Artifacts(t *testing.T) {
 		"release-elf":    {"path": "approved/fw.elf", "kind": "elf"},
 		"image-manifest": {"path": "approved/manifest.json", "kind": "manifest"},
 	})
-	res = runYofut(t, iHit, nil, "check", "--mode", "basic", "--format", "json", "--root", iHit)
+	res = runReleaseCheckY12(t, iHit)
 	if res.Exit != 2 {
 		t.Fatalf("损坏 ELF 应阻断而非通过: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -624,7 +624,7 @@ func TestY12Artifacts(t *testing.T) {
 		"link-map":               {"path": "approved/fw.map", "kind": "map"},
 		"approved-link-manifest": {"path": "approved/link.json", "kind": "manifest"},
 	})
-	res = runYofut(t, lDir, nil, "check", "--mode", "basic", "--format", "json", "--root", lDir)
+	res = runReleaseCheckY12(t, lDir)
 	if res.Exit != 0 {
 		t.Fatalf("链接段预算与 map 互证应通过: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -634,7 +634,7 @@ func TestY12Artifacts(t *testing.T) {
 		"link-map":               {"path": "approved/fw.map", "kind": "map"},
 		"approved-link-manifest": {"path": "approved/link.json", "kind": "manifest"},
 	})
-	res = runYofut(t, lDir, nil, "check", "--mode", "basic", "--format", "json", "--root", lDir)
+	res = runReleaseCheckY12(t, lDir)
 	if res.Exit != 2 {
 		t.Fatalf("损坏 map 应阻断而非通过: %d\n%s", res.Exit, res.Stdout)
 	}
@@ -724,4 +724,12 @@ func (g *G) bindingForDevice(id string) {}
 	if res.Exit != 1 {
 		t.Fatalf("方法形式忽略守卫错误应命中: %d\n%s", res.Exit, res.Stdout)
 	}
+}
+
+// runReleaseCheckY12 显式发布检查：启用 release 预设、刷新精确锁并执行。
+func runReleaseCheckY12(t *testing.T, dir string) runResult {
+	t.Helper()
+	writeFile(t, dir, ".yofut/profiles/demo/plan.toml", "schema = 1\nname = \"demo/plan\"\nextends = []\nrules = [\"EX-PLAN-001\"]\nrelease = true\n")
+	refreshLock(t, dir)
+	return runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 }
