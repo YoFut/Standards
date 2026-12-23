@@ -448,12 +448,18 @@ func extractGoFacts(ctx context.Context, root string, matchedGo []config.File, p
 		}
 	}
 	seenSym := map[string]bool{}
+	const maxGoFactsItems = 20000
+	truncated := false
 	for _, p := range pkgs {
 		if !isBasePackage(p) || p.TypesInfo == nil || p.Types == nil || p.Fset == nil {
 			continue
 		}
 		// 包级符号。
 		for _, name := range p.Types.Scope().Names() {
+			if len(f.Symbols) >= maxGoFactsItems {
+				truncated = true
+				break
+			}
 			obj := p.Types.Scope().Lookup(name)
 			switch o := obj.(type) {
 			case *types.Func:
@@ -462,29 +468,127 @@ func extractGoFacts(ctx context.Context, root string, matchedGo []config.File, p
 				addSymbolWithFset(f, seenSym, o, "type", "", root, p.Fset)
 			}
 		}
-		// 方法符号与调用事实。
+		// 方法符号。
 		for _, file := range p.Syntax {
 			ast.Inspect(file, func(n ast.Node) bool {
-				switch node := n.(type) {
-				case *ast.FuncDecl:
-					if node.Recv != nil && len(node.Recv.List) > 0 {
-						recvType := exprTypeString(p.TypesInfo, node.Recv.List[0].Type)
-						if obj, ok := p.TypesInfo.Defs[node.Name].(*types.Func); ok {
-							addSymbolWithFset(f, seenSym, obj, "method", recvType, root, p.Fset)
-						}
+				fd, ok := n.(*ast.FuncDecl)
+				if !ok || fd.Recv == nil || len(fd.Recv.List) == 0 {
+					return true
+				}
+				recvType := exprTypeString(p.TypesInfo, fd.Recv.List[0].Type)
+				if obj, ok := p.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+					if len(f.Symbols) >= maxGoFactsItems {
+						truncated = true
+						return false
 					}
-				case *ast.CallExpr:
-					call, edge, ok := classifyGoCall(root, p, node, localModules)
-					if ok {
-						f.Calls = append(f.Calls, call)
-						if edge != nil {
-							f.UnknownEdges = append(f.UnknownEdges, *edge)
-						}
-					}
+					addSymbolWithFset(f, seenSym, obj, "method", recvType, root, p.Fset)
 				}
 				return true
 			})
 		}
+		// 调用事实与调用图边：以函数为单位记录 From 边，动态/接口分派保留未知。
+		collectCalls := func(fd *ast.FuncDecl) {
+			fromID := ""
+			if fd != nil {
+				if obj, ok := p.TypesInfo.Defs[fd.Name].(*types.Func); ok {
+					fromID = goSymbolID(obj)
+				}
+			}
+			if fromID == "" {
+				fromID = p.PkgPath + ".<package-init>"
+			}
+			walk := func(rootNode ast.Node) {
+				ast.Inspect(rootNode, func(n ast.Node) bool {
+					ce, isCall := n.(*ast.CallExpr)
+					if !isCall {
+						return true
+					}
+					call, edge, ok := classifyGoCall(root, p, ce, localModules)
+					if !ok {
+						return true
+					}
+					if len(f.Calls) >= maxGoFactsItems || len(f.CallGraph) >= maxGoFactsItems {
+						truncated = true
+						return false
+					}
+					f.Calls = append(f.Calls, call)
+					to := call.Target.SymbolID
+					status := call.Target.Status
+					if to == "" {
+						to = "<dynamic>"
+					}
+					switch status {
+					case "resolved", "external":
+					case "dynamic", "ambiguous", "unresolved":
+						status = "dynamic"
+					}
+					f.CallGraph = append(f.CallGraph, factsproto.CallEdge{
+						From: fromID, To: to, Site: call.Site, Status: status,
+					})
+					if edge != nil {
+						f.UnknownEdges = append(f.UnknownEdges, *edge)
+					}
+					return true
+				})
+			}
+			if fd != nil && fd.Body != nil {
+				walk(fd.Body)
+			}
+		}
+		for _, file := range p.Syntax {
+			for _, decl := range file.Decls {
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					collectCalls(d)
+				case *ast.GenDecl:
+					for _, spec := range d.Specs {
+						if vs, ok := spec.(*ast.ValueSpec); ok {
+							for _, val := range vs.Values {
+								ast.Inspect(val, func(n ast.Node) bool {
+									if ce, ok := n.(*ast.CallExpr); ok {
+										call, edge, ok := classifyGoCall(root, p, ce, localModules)
+										if ok {
+											if len(f.Calls) >= maxGoFactsItems {
+												truncated = true
+												return false
+											}
+											f.Calls = append(f.Calls, call)
+											to := call.Target.SymbolID
+											if to == "" {
+												to = "<dynamic>"
+											}
+											f.CallGraph = append(f.CallGraph, factsproto.CallEdge{
+												From: p.PkgPath + ".<package-init>", To: to, Site: call.Site, Status: call.Target.Status,
+											})
+											if edge != nil {
+												f.UnknownEdges = append(f.UnknownEdges, *edge)
+											}
+										}
+									}
+									return true
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if truncated {
+		if f.Capabilities.ResolvedCalls == string(factsproto.StatusComplete) {
+			f.Capabilities.ResolvedCalls = string(factsproto.StatusPartial)
+		}
+		if f.Capabilities.ResolvedSymbols == string(factsproto.StatusComplete) {
+			f.Capabilities.ResolvedSymbols = string(factsproto.StatusPartial)
+		}
+		if f.Capabilities.CallGraph == string(factsproto.StatusComplete) {
+			f.Capabilities.CallGraph = string(factsproto.StatusPartial)
+		}
+		f.Issues = append(f.Issues, factsproto.Issue{Kind: "tool_limit", Detail: "Go 语义事实条目达到上限，符号/调用/调用图不完整"})
+		f.UnknownEdges = append(f.UnknownEdges, factsproto.UnknownEdge{
+			Kind: "tool_limit", Site: factsproto.Location{Path: "."},
+			Detail: "Go 语义事实达到条目上限，调用图与符号结果不完整",
+		})
 	}
 	// 编译诊断事实（与失败记录互补，不改变规则命中）。
 	for _, p := range pkgs {

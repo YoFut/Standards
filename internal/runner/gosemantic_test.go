@@ -237,3 +237,56 @@ func TestGoLoadEnvWorkspaceAndTags(t *testing.T) {
 		t.Fatalf("应保持离线: %q", v)
 	}
 }
+
+func TestGoCallGraphEdgesAndDeterminism(t *testing.T) {
+	goExe, goVer := goTestTool(t)
+	root := writeGoSemanticFixture(t, map[string]string{
+		"go.mod": "module example.com/app\n\ngo " + runtimeGoSeries() + "\n",
+		"app.go": `package app
+
+type Reader struct{}
+func (Reader) Expect() {}
+func (r Reader) UseReader() { r.Expect() }
+type Notifier interface{ Notify() }
+type impl struct{}
+func (impl) Notify() {}
+func Dispatch(n Notifier) { n.Notify() }
+`,
+	})
+	files, err := config.MatchFiles(root, []string{"**/*.go"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := goToolIdentity{Path: goExe, Version: goVer, Digest: "builtin:go-test", Source: "test"}
+	_, _, f1 := analyzeGoAt(context.Background(), root, files, nil, tool, Options{})
+	_, _, f2 := analyzeGoAt(context.Background(), root, files, nil, tool, Options{})
+	if f1 == nil || f2 == nil {
+		t.Fatal("两次加载都应产出事实")
+	}
+	if f1.Digest() != f2.Digest() {
+		t.Fatalf("同一目标快照事实摘要应稳定: %s vs %s", f1.Digest(), f2.Digest())
+	}
+	foundResolved, foundDynamic := false, false
+	for _, e := range f1.CallGraph {
+		if strings.Contains(e.From, "UseReader") && strings.Contains(e.To, "Reader.Expect") && e.Status == "resolved" {
+			foundResolved = true
+		}
+		if strings.Contains(e.From, "Dispatch") && e.Status == "dynamic" && e.To == "<dynamic>" {
+			foundDynamic = true
+		}
+	}
+	if !foundResolved {
+		t.Fatalf("应产出本地函数到接收者方法的调用边: %+v", f1.CallGraph)
+	}
+	if !foundDynamic {
+		t.Fatalf("动态分派应保留 dynamic 调用边: %+v", f1.CallGraph)
+	}
+	// 修改源文件后摘要必须变化，禁止复用旧快照结果。
+	if err := os.WriteFile(filepath.Join(root, "app.go"), []byte("package app\n\nfunc Changed() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, f3 := analyzeGoAt(context.Background(), root, files, nil, tool, Options{})
+	if f3 == nil || f3.Digest() == f1.Digest() {
+		t.Fatalf("源码变化后事实摘要必须变化（不得跨快照缓存）")
+	}
+}

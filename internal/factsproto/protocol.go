@@ -70,32 +70,32 @@ type Toolchain struct {
 
 // Context 记录影响语义的构建上下文；不同语言按需填充字段。
 type Context struct {
-	Root           string         `json:"root,omitempty"`
-	Target         string         `json:"target,omitempty"`
-	Edition        string         `json:"edition,omitempty"`
-	Profile        string         `json:"profile,omitempty"`
-	Features       []string       `json:"features,omitempty"`
-	Standard       string         `json:"standard,omitempty"`
-	Compiler       string         `json:"compiler,omitempty"`
-	Environment    string         `json:"environment,omitempty"`
-	ModulePath     string         `json:"modulePath,omitempty"`
-	GoVersion      string         `json:"goVersion,omitempty"`
-	GOOS           string         `json:"goos,omitempty"`
-	GOARCH         string         `json:"goarch,omitempty"`
-	BuildTags      []string       `json:"buildTags,omitempty"`
-	CGO            bool           `json:"cgo,omitempty"`
-	GoWorkDigest   string         `json:"goWorkDigest,omitempty"`
-	ReplaceDigest  string         `json:"replaceDigest,omitempty"`
-	TSVersion      string         `json:"tsVersion,omitempty"`
-	NodeVersion    string         `json:"nodeVersion,omitempty"`
-	VueTSCVersion  string         `json:"vueTscVersion,omitempty"`
-	TSConfigDigest string         `json:"tsconfigDigest,omitempty"`
-	ConfigDigest   string         `json:"configDigest,omitempty"`
-	DefinesDigest  string         `json:"definesDigest,omitempty"`
-	IncludeDigest  string         `json:"includeDigest,omitempty"`
-	ArgumentsDigest string        `json:"argumentsDigest,omitempty"`
-	SDKDigest      string         `json:"sdkDigest,omitempty"`
-	Ext            map[string]any `json:"ext,omitempty"`
+	Root            string         `json:"root,omitempty"`
+	Target          string         `json:"target,omitempty"`
+	Edition         string         `json:"edition,omitempty"`
+	Profile         string         `json:"profile,omitempty"`
+	Features        []string       `json:"features,omitempty"`
+	Standard        string         `json:"standard,omitempty"`
+	Compiler        string         `json:"compiler,omitempty"`
+	Environment     string         `json:"environment,omitempty"`
+	ModulePath      string         `json:"modulePath,omitempty"`
+	GoVersion       string         `json:"goVersion,omitempty"`
+	GOOS            string         `json:"goos,omitempty"`
+	GOARCH          string         `json:"goarch,omitempty"`
+	BuildTags       []string       `json:"buildTags,omitempty"`
+	CGO             bool           `json:"cgo,omitempty"`
+	GoWorkDigest    string         `json:"goWorkDigest,omitempty"`
+	ReplaceDigest   string         `json:"replaceDigest,omitempty"`
+	TSVersion       string         `json:"tsVersion,omitempty"`
+	NodeVersion     string         `json:"nodeVersion,omitempty"`
+	VueTSCVersion   string         `json:"vueTscVersion,omitempty"`
+	TSConfigDigest  string         `json:"tsconfigDigest,omitempty"`
+	ConfigDigest    string         `json:"configDigest,omitempty"`
+	DefinesDigest   string         `json:"definesDigest,omitempty"`
+	IncludeDigest   string         `json:"includeDigest,omitempty"`
+	ArgumentsDigest string         `json:"argumentsDigest,omitempty"`
+	SDKDigest       string         `json:"sdkDigest,omitempty"`
+	Ext             map[string]any `json:"ext,omitempty"`
 }
 
 // Capabilities 描述适配器在声明范围内可提供的能力。
@@ -151,16 +151,16 @@ type SymbolSource struct {
 
 // Symbol 表示解析后的符号事实。
 type Symbol struct {
-	ID           string        `json:"id"`
-	Name         string        `json:"name"`
-	QualifiedName string       `json:"qualifiedName,omitempty"`
-	Kind         string        `json:"kind"`
-	Language     string        `json:"language,omitempty"`
-	Type         string        `json:"type,omitempty"`
-	ReceiverType string        `json:"receiverType,omitempty"`
-	Declaration  *Location     `json:"declaration,omitempty"`
-	Source       *SymbolSource `json:"source,omitempty"`
-	Attributes   []string      `json:"attributes,omitempty"`
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	QualifiedName string        `json:"qualifiedName,omitempty"`
+	Kind          string        `json:"kind"`
+	Language      string        `json:"language,omitempty"`
+	Type          string        `json:"type,omitempty"`
+	ReceiverType  string        `json:"receiverType,omitempty"`
+	Declaration   *Location     `json:"declaration,omitempty"`
+	Source        *SymbolSource `json:"source,omitempty"`
+	Attributes    []string      `json:"attributes,omitempty"`
 }
 
 // CallTarget 表示一次调用的解析目标状态。
@@ -169,6 +169,14 @@ type CallTarget struct {
 	SymbolID string `json:"symbolId,omitempty"`
 	Source   string `json:"source,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+}
+
+// CallEdge 表示调用图中一条有向边；动态/接口分派以 status=dynamic 保留未知。
+type CallEdge struct {
+	From   string   `json:"from"`
+	To     string   `json:"to"`
+	Site   Location `json:"site,omitempty"`
+	Status string   `json:"status"`
 }
 
 // Call 表示调用点及其目标解析结果。
@@ -183,14 +191,14 @@ type Call struct {
 
 // TypeFact 表示类型、常量或数组边界等语义事实。
 type TypeFact struct {
-	Path        string `json:"path"`
-	Line        int    `json:"line,omitempty"`
-	Column      int    `json:"column,omitempty"`
-	Expression  string `json:"expression,omitempty"`
-	Type        string `json:"type,omitempty"`
-	Kind        string `json:"kind,omitempty"`
-	BoundKind   string `json:"boundKind,omitempty"`
-	Value       *int64 `json:"value,omitempty"`
+	Path         string `json:"path"`
+	Line         int    `json:"line,omitempty"`
+	Column       int    `json:"column,omitempty"`
+	Expression   string `json:"expression,omitempty"`
+	Type         string `json:"type,omitempty"`
+	Kind         string `json:"kind,omitempty"`
+	BoundKind    string `json:"boundKind,omitempty"`
+	Value        *int64 `json:"value,omitempty"`
 	ToolEvidence string `json:"toolEvidence,omitempty"`
 }
 
@@ -260,6 +268,7 @@ type Facts struct {
 	Types         []TypeFact    `json:"types"`
 	Calls         []Call        `json:"calls"`
 	CallTargets   []CallTarget  `json:"callTargets"`
+	CallGraph     []CallEdge    `json:"callGraph,omitempty"`
 	Constants     []Constant    `json:"constants"`
 	Dataflow      []Dataflow    `json:"dataflow"`
 	UnknownEdges  []UnknownEdge `json:"unknownEdges"`
@@ -276,6 +285,7 @@ func New(language string) *Facts {
 		Types:         []TypeFact{},
 		Calls:         []Call{},
 		CallTargets:   []CallTarget{},
+		CallGraph:     []CallEdge{},
 		Constants:     []Constant{},
 		Dataflow:      []Dataflow{},
 		UnknownEdges:  []UnknownEdge{},
@@ -364,6 +374,14 @@ func (f *Facts) Validate() []string {
 		}
 		if t.BoundKind != "" && t.BoundKind != "compile_time_constant" && t.BoundKind != "runtime_value" && t.BoundKind != "unknown" {
 			add("types[%d].boundKind 值 %q 非法", i, t.BoundKind)
+		}
+	}
+	for i, e := range f.CallGraph {
+		if strings.TrimSpace(e.From) == "" || strings.TrimSpace(e.To) == "" {
+			add("callGraph[%d] 缺少 from 或 to", i)
+		}
+		if !validCallStatus[e.Status] {
+			add("callGraph[%d].status 值 %q 非法", i, e.Status)
 		}
 	}
 	for i, c := range f.Calls {
@@ -523,6 +541,23 @@ func (f *Facts) Normalize() {
 		return a.Expression < b.Expression
 	})
 	f.Calls = dedupeCalls(f.Calls)
+	f.CallGraph = dedupeCallEdges(f.CallGraph)
+	sort.SliceStable(f.CallGraph, func(i, j int) bool {
+		a, b := f.CallGraph[i], f.CallGraph[j]
+		if a.From != b.From {
+			return a.From < b.From
+		}
+		if a.To != b.To {
+			return a.To < b.To
+		}
+		if a.Site.Path != b.Site.Path {
+			return a.Site.Path < b.Site.Path
+		}
+		if a.Site.Line != b.Site.Line {
+			return a.Site.Line < b.Site.Line
+		}
+		return a.Status < b.Status
+	})
 	sort.SliceStable(f.Calls, func(i, j int) bool {
 		a, b := f.Calls[i], f.Calls[j]
 		if a.Site.Path != b.Site.Path {
@@ -599,6 +634,9 @@ func (f *Facts) Normalize() {
 	if len(f.CallTargets) == 0 {
 		f.CallTargets = []CallTarget{}
 	}
+	if len(f.CallGraph) == 0 {
+		f.CallGraph = []CallEdge{}
+	}
 	if len(f.Constants) == 0 {
 		f.Constants = []Constant{}
 	}
@@ -649,6 +687,20 @@ func dedupeSymbols(in []Symbol) []Symbol {
 		}
 		seen[s.ID] = true
 		out = append(out, s)
+	}
+	return out
+}
+
+func dedupeCallEdges(in []CallEdge) []CallEdge {
+	seen := map[string]bool{}
+	out := make([]CallEdge, 0, len(in))
+	for _, e := range in {
+		key := fmt.Sprintf("%s|%s|%s|%d|%d|%s", e.From, e.To, e.Site.Path, e.Site.Line, e.Site.Column, e.Status)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, e)
 	}
 	return out
 }
