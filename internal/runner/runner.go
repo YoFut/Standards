@@ -61,6 +61,7 @@ type Result struct {
 	Resolution   []report.ResolutionEntry
 	Executions   []report.Execution
 	Warnings     []report.ToolWarning
+	Analysis     []report.AnalysisStatusEntry
 }
 
 // planRule 表示已实现且将交给引擎执行的规则。
@@ -442,10 +443,25 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 		}
 		engineFailed := len(out.Failures) > 0
+		engineEv := evidenceFromEngine(engineName, opt, out)
+		res.Analysis = append(res.Analysis, evidenceCapabilityEntries(opt, engineName, engineEv)...)
+		hitsByRule := map[string]int{}
+		for _, rd := range out.Diags {
+			hitsByRule[rd.RuleID]++
+		}
+		stageNow := normalizeStageOpt(opt.Stage)
+		ruleGates := map[string]ruleGate{}
+		for _, pr := range group {
+			ruleGates[pr.Rule.ID] = evaluateRuleGate(pr.Rule, engineEv, opt.analysisMode(), stageNow, hitsByRule[pr.Rule.ID] > 0)
+		}
 		diagsByRule := map[string][]report.Diagnostic{}
 		for _, rd := range out.Diags {
 			pr, ok := ruleByID[rd.RuleID]
 			if !ok {
+				continue
+			}
+			gate := ruleGates[rd.RuleID]
+			if gate.Verdict == "unknown" || gate.Verdict == "not_applicable" {
 				continue
 			}
 			key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
@@ -465,6 +481,9 @@ func Run(ctx context.Context, opt Options) Result {
 				Engine:   pr.Rule.Engine,
 				Project:  opt.Project,
 				Target:   opt.Target,
+			}
+			if gate.Verdict == "candidate" || rd.Verdict == "candidate" {
+				d.Verdict = "candidate"
 			}
 			diagsByRule[rd.RuleID] = append(diagsByRule[rd.RuleID], d)
 			res.Diagnostics = append(res.Diagnostics, d)
@@ -487,24 +506,67 @@ func Run(ctx context.Context, opt Options) Result {
 		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group), Diagnostics: diagCount, Forbids: fCount, Errors: eCount, Warns: wCount, Failures: len(out.Failures), Duration: time.Since(engineStart)})
 		for _, pr := range group {
 			ds := diagsByRule[pr.Rule.ID]
+			gate := ruleGates[pr.Rule.ID]
+			if gate.Verdict != "" {
+				c := report.Coverage{ID: pr.Rule.ID, State: "partial", Files: filesCount, Engine: pr.Rule.Engine}
+				block := applyGateToCoverage(&c, gate)
+				addCoverage(c)
+				if block {
+					res.Failures = append(res.Failures, report.Failure{
+						Kind: "coverage", Rule: pr.Rule.ID, Message: gate.Reason, ReasonCode: "capability_missing",
+					})
+				}
+				continue
+			}
 			if out.NotApplicable != nil {
 				if reason, ok := out.NotApplicable[pr.Rule.ID]; ok {
-					addCoverage(report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason, Category: "not_executed"})
+					c := report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason, Category: "not_executed"}
+					if pr.Rule.HasRequirement() {
+						c.Verdict = "not_applicable"
+						c.RequiredEvidence = gate.Required
+						c.EvidenceLevel = gate.EvidenceLevel
+						c.AnalysisStatus = "complete"
+					}
+					addCoverage(c)
 					continue
 				}
 			}
 			switch {
 			case len(ds) > 0:
 				c := report.Coverage{ID: pr.Rule.ID, State: "findings", Files: filesCount, Category: "violation"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "violation"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = gate.EvidenceLevel
+					c.AnalysisStatus = "complete"
+				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
 					c.Category = "partial"
 				}
 				addCoverage(c)
 			case engineFailed:
-				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证", Category: "execution_failed"})
+				c := report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证", Category: "execution_failed"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "unknown"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = "insufficient"
+					errStatus := "failed"
+					if engineEv.AnalysisState != "" {
+						errStatus = engineEv.AnalysisState
+					}
+					c.AnalysisStatus = errStatus
+					c.ReasonCode = "capability_missing"
+				}
+				addCoverage(c)
 			default:
 				c := report.Coverage{ID: pr.Rule.ID, State: "passed", Files: filesCount, Category: "passed"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "pass"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = gate.EvidenceLevel
+					c.AnalysisStatus = "complete"
+				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
 					c.Category = "partial"

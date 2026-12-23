@@ -323,6 +323,15 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			ev.Target = tp.Target.Name
 			rep.Evidence = append(rep.Evidence, ev)
 		}
+		for _, a := range res.Analysis {
+			if a.Target == "" {
+				a.Target = tp.Target.Name
+			}
+			if a.Project == "" {
+				a.Project = tp.Target.Project
+			}
+			rep.AnalysisStatus = append(rep.AnalysisStatus, a)
+		}
 		// 为每条规则记录独立证据来源。
 		for _, c := range res.Coverage {
 			ruleEngine := ""
@@ -412,6 +421,12 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		}
 		for _, c := range rep.Coverage {
 			if c.State == "deferred" {
+				eligible = false
+			}
+			if len(c.RequiredEvidence) > 0 && c.AnalysisStatus != "complete" {
+				eligible = false
+			}
+			if c.Verdict == "unknown" || c.Verdict == "candidate" {
 				eligible = false
 			}
 		}

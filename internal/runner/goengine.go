@@ -22,11 +22,12 @@ import (
 
 // rawEngineDiag 表示尚未映射到报告模型的引擎诊断。
 type rawEngineDiag struct {
-	RuleID string
-	Path   string
-	Line   int
-	Column int
-	Symbol string
+	RuleID  string
+	Path    string
+	Line    int
+	Column  int
+	Symbol  string
+	Verdict string
 }
 
 // analyzeGo 对 matchedGo 中的生产 Go 文件加载包并执行已选规则分析器。
