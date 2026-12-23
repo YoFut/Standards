@@ -2,6 +2,7 @@
 package runner
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,7 +15,7 @@ import (
 )
 
 // enrichNativeFacts 在引擎执行后补充事实协议记录与执行证据元数据；已有事实（如 Go）保持不变。
-func enrichNativeFacts(engineName, root string, opt Options, matched []config.File, out *engineResult) {
+func enrichNativeFacts(engineName, root string, opt Options, matched []config.File, out *engineResult, rules ...planRule) {
 	if out == nil || out.Facts != nil {
 		return
 	}
@@ -26,6 +27,18 @@ func enrichNativeFacts(engineName, root string, opt Options, matched []config.Fi
 		facts = buildCFacts(root, opt, matched, out)
 	case "js.ast":
 		facts = buildJSFacts(root, opt, matched, out)
+		if facts != nil && tsSemanticRequired(rules) {
+			sem, ex := runTSSemanticAdapter(context.Background(), root, opt, matched)
+			out.Executions = append(out.Executions, ex)
+			if sem != nil {
+				facts = overlaySemanticFacts(facts, sem)
+			} else {
+				facts.UnknownEdges = append(facts.UnknownEdges, factsproto.UnknownEdge{
+					Kind: "tool_limit", Site: factsproto.Location{Path: "."},
+					Detail: "TS Compiler API 语义适配器未产生事实: " + ex.FailureCode + " " + ex.Reason,
+				})
+			}
+		}
 	default:
 		return
 	}

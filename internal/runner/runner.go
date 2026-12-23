@@ -430,7 +430,7 @@ func Run(ctx context.Context, opt Options) Result {
 		engineStart := time.Now()
 		out, ok := callEngineSafe(engineName, engineHandlers[engineName], ctx, opt.Root, opt, matched, group)
 		if ok {
-			enrichNativeFacts(engineName, opt.Root, opt, matched, &out)
+			enrichNativeFacts(engineName, opt.Root, opt, matched, &out, group...)
 		}
 		if !ok {
 			reason := "引擎 " + engineName + " 内部异常，已隔离"
