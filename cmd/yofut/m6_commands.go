@@ -152,7 +152,6 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 					} else {
 						rep.Notice = joinNotice(rep.Notice, "本地分析计划与锁不一致：普通检查保留诊断但报告不可发布，请显式运行 yofut lock --update")
 					}
-					rep.Degraded = append(rep.Degraded, report.Degraded{Tool: "lock", Reason: "分析计划待迁移"})
 				} else {
 					for _, d := range diffs {
 						rep.AddFailure("lock", "", "", d)

@@ -482,11 +482,15 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 			if re.Target != "" {
 				label = re.Target + " " + re.Tool
 			}
-			best := re.Selected
-			if best == "" {
-				best = "无"
+			var line string
+			if re.Selected != "" {
+				line = fmt.Sprintf("%s: 候选 %d（符合 %d，拒绝 %d），已选 %s", label, re.CandidateCount, re.EligibleCount, re.RejectedCount, re.Selected)
+			} else if re.BestCandidate != "" {
+				line = fmt.Sprintf("%s: 候选 %d（最佳候选 %s，%s；符合 %d，拒绝 %d），已选 无",
+					label, re.CandidateCount, re.BestCandidate, bestStatusText(re.BestStatus), re.EligibleCount, re.RejectedCount)
+			} else {
+				line = fmt.Sprintf("%s: 候选 %d（符合 %d，拒绝 %d），已选 无", label, re.CandidateCount, re.EligibleCount, re.RejectedCount)
 			}
-			line := fmt.Sprintf("%s: 候选 %d（符合 %d，拒绝 %d），已选 %s", label, re.CandidateCount, re.EligibleCount, re.RejectedCount, best)
 			if re.NextStep != "" {
 				line += "；下一步: " + re.NextStep
 			}
@@ -563,7 +567,8 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 			list := byCode[code]
 			b.WriteString("  " + p.Red(fmt.Sprintf("[%s] × %d", code, len(list))) + "\n")
 			if len(list) > 1 && code == "evidence_missing" {
-				norm := list[0].Message
+				norm := strings.TrimPrefix(list[0].Message, "["+code+"] ")
+				// 去掉首个规则的具体证据文件路径，统一为 <规则> 占位。
 				if list[0].Rule != "" {
 					norm = strings.ReplaceAll(norm, list[0].Rule, "<规则>")
 				}
@@ -596,7 +601,8 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 				if f.Rule != "" {
 					loc += "(" + f.Rule + ") "
 				}
-				for _, line := range WrapText(loc+f.Message, width-6, "  ") {
+				msg := strings.TrimPrefix(f.Message, "["+code+"] ")
+				for _, line := range WrapText(loc+msg, width-6, "  ") {
 					b.WriteString("    " + p.Red("✖") + " " + p.Red(line) + "\n")
 				}
 			}
@@ -762,10 +768,48 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 		for _, line := range WrapText("规则覆盖 · "+strings.Join(parts, " · "), width, "  ") {
 			b.WriteString(p.Bold(line) + "\n")
 		}
-		if len(nonPassed) > 0 {
+		if len(nonPassed) > 0 && r.opts.Verbose {
 			sort.Strings(nonPassed)
 			for _, line := range WrapText(strings.Join(nonPassed, "；"), width-2, "  ") {
 				b.WriteString("  " + p.Dim(line) + "\n")
+			}
+		} else if len(nonPassed) > 0 {
+			type covGroup struct {
+				count int
+				first string
+				rules []string
+			}
+			groups := map[string]*covGroup{}
+			var codes []string
+			for _, c := range rep.Coverage {
+				if c.State == "passed" || c.State == "findings" {
+					continue
+				}
+				code := coverageReasonCode(c)
+				g, ok := groups[code]
+				if !ok {
+					g = &covGroup{first: c.Reason}
+					groups[code] = g
+					codes = append(codes, code)
+				}
+				g.count++
+				label := c.ID
+				if c.Target != "" {
+					label = c.Target + ":" + c.ID
+				}
+				g.rules = append(g.rules, label)
+			}
+			sort.Strings(codes)
+			for _, code := range codes {
+				g := groups[code]
+				sort.Strings(g.rules)
+				desc := fmt.Sprintf("%s ×%d（首个原因: %s）", code, g.count, truncateReason(g.first, 80))
+				for _, line := range WrapText("覆盖缺口: "+desc, width-2, "  ") {
+					b.WriteString("  " + p.Dim(line) + "\n")
+				}
+				for _, line := range WrapText("规则: "+strings.Join(g.rules, ", ")+"（--verbose 展开逐规则原因）", width-4, "  ") {
+					b.WriteString("    " + p.Dim(line) + "\n")
+				}
 			}
 		}
 	}
@@ -796,21 +840,116 @@ func (r *Renderer) RenderReport(rep *report.Report) string {
 	}
 	if len(rep.Executions) > 0 && (r.opts.Verbose || !r.opts.Quiet) {
 		b.WriteString("\n" + p.Bold("执行证据") + "\n")
-		for _, e := range rep.Executions {
-			label := e.Tool
-			if e.Target != "" {
-				label = e.Target + " " + e.Tool
-			}
-			line := fmt.Sprintf("%s/%s 请求=%s 实际=%s 版本=%s 文件=%d 退出=%d 解析=%s 有效诊断=%d",
-				label, e.Operation, e.RequestedMode, e.ActualMode, e.ToolVersion, e.Files, e.ExitCode, e.ParseStatus, e.ValidDiagnostics)
-			if e.FailureCode != "" {
-				line += " 故障码=" + e.FailureCode
-			}
-			if r.opts.Verbose {
+		if r.opts.Verbose {
+			for _, e := range rep.Executions {
+				label := e.Tool
+				if e.Target != "" {
+					label = e.Target + " " + e.Tool
+				}
+				rulePart := ""
+				if e.Rule != "" {
+					rulePart = " 规则=" + e.Rule
+				}
+				line := fmt.Sprintf("%s/%s%s 请求=%s 实际=%s 版本=%s 文件=%d 退出=%d 解析=%s 有效诊断=%d",
+					label, e.Operation, rulePart, e.RequestedMode, e.ActualMode, e.ToolVersion, e.Files, e.ExitCode, e.ParseStatus, e.ValidDiagnostics)
+				if e.FailureCode != "" {
+					line += " 故障码=" + e.FailureCode
+				}
 				line += fmt.Sprintf(" 摘要=%s 入口=%s 开始=%s 结束=%s", e.ToolDigest, e.Entry, e.StartedAt, e.FinishedAt)
+				for _, w := range WrapText(line, width-2, "  ") {
+					b.WriteString("  " + p.Dim(w) + "\n")
+				}
 			}
-			for _, w := range WrapText(line, width-2, "  ") {
-				b.WriteString("  " + p.Dim(w) + "\n")
+		} else {
+			type execGroup struct {
+				label    string
+				req      string
+				actual   string
+				version  string
+				files    int
+				exitCode int
+				count    int
+				diags    int
+				statuses map[string]int
+				codes    map[string]int
+				rules    []string
+			}
+			groups := map[string]*execGroup{}
+			var order []string
+			for _, e := range rep.Executions {
+				label := e.Tool
+				if e.Target != "" {
+					label = e.Target + " " + e.Tool
+				}
+				label += "/" + e.Operation
+				key := strings.Join([]string{label, e.RequestedMode, e.ActualMode, e.ToolVersion, itoaInt(e.ExitCode)}, "|")
+				g, ok := groups[key]
+				if !ok {
+					g = &execGroup{
+						label: label, req: e.RequestedMode, actual: e.ActualMode, version: e.ToolVersion,
+						files: e.Files, exitCode: e.ExitCode, statuses: map[string]int{}, codes: map[string]int{},
+					}
+					groups[key] = g
+					order = append(order, key)
+				}
+				g.count++
+				g.diags += e.ValidDiagnostics
+				if e.ParseStatus != "" {
+					g.statuses[e.ParseStatus]++
+				}
+				if e.FailureCode != "" {
+					g.codes[e.FailureCode]++
+				}
+				if e.Rule != "" {
+					g.rules = append(g.rules, e.Rule)
+				}
+			}
+			for _, key := range order {
+				g := groups[key]
+				line := fmt.Sprintf("%s 请求=%s 实际=%s", g.label, g.req, g.actual)
+				if g.version != "" {
+					line += " 版本=" + g.version
+				}
+				if g.count > 1 {
+					line += fmt.Sprintf(" · %d 规则", g.count)
+				}
+				if len(g.statuses) > 0 {
+					if len(g.statuses) == 1 && g.count == 1 {
+						for st := range g.statuses {
+							line += " 解析=" + st
+						}
+					} else {
+						var sts []string
+						for st, n := range g.statuses {
+							sts = append(sts, fmt.Sprintf("%s=%d", st, n))
+						}
+						sort.Strings(sts)
+						line += " 解析=" + strings.Join(sts, ", ")
+					}
+				}
+				if g.diags > 0 {
+					line += fmt.Sprintf(" 有效诊断=%d", g.diags)
+				}
+				if g.exitCode != 0 {
+					line += fmt.Sprintf(" 退出=%d", g.exitCode)
+				}
+				if len(g.codes) > 0 {
+					var cs []string
+					for code, n := range g.codes {
+						cs = append(cs, fmt.Sprintf("%s×%d", code, n))
+					}
+					sort.Strings(cs)
+					line += " 故障码=" + strings.Join(cs, ",")
+				}
+				for _, w := range WrapText(line, width-2, "  ") {
+					b.WriteString("  " + p.Dim(w) + "\n")
+				}
+				if len(g.rules) > 0 {
+					sort.Strings(g.rules)
+					for _, w := range WrapText("规则: "+strings.Join(g.rules, ", "), width-4, "  ") {
+						b.WriteString("    " + p.Dim(w) + "\n")
+					}
+				}
 			}
 		}
 	}
@@ -1118,4 +1257,77 @@ func degradedCovers(rep *report.Report, target, tool string) bool {
 		}
 	}
 	return false
+}
+
+func bestStatusText(status string) string {
+	switch status {
+	case "selected":
+		return "已选"
+	case "unapproved":
+		return "未批准"
+	case "version_too_low":
+		return "低于项目最低版本"
+	case "version_rejected":
+		return "不满足版本策略"
+	case "runtime_missing":
+		return "缺运行时"
+	case "version_mismatch":
+		return "版本不符"
+	case "local_invalid":
+		return "本地入口无效"
+	default:
+		return "不可用"
+	}
+}
+
+func coverageReasonCode(c report.Coverage) string {
+	r := strings.TrimSpace(c.Reason)
+	if strings.HasPrefix(r, "[") {
+		if i := strings.Index(r, "]"); i > 1 {
+			return r[1:i]
+		}
+	}
+	if strings.HasPrefix(r, "部分实现") {
+		return "declared_partial"
+	}
+	if c.ReasonCode != "" {
+		return c.ReasonCode
+	}
+	return c.State
+}
+
+func truncateReason(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if strings.HasPrefix(s, "[") {
+		if i := strings.Index(s, "]"); i > 1 {
+			s = strings.TrimSpace(s[i+1:])
+		}
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+func itoaInt(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
 }
