@@ -313,10 +313,17 @@ func TestX08FactsFixturesAndProductionEvidence(t *testing.T) {
 func TestX09FactsEvidenceSafety(t *testing.T) {
 	dir, _, ruleDigest := setupFactsProject(t)
 	fx := prepareFactsEvidenceFixture(t, dir, ruleDigest)
+	writeFile(t, dir, ".yofut/profiles/demo/facts.toml", "schema = 1\nname = \"demo/facts\"\nextends = []\nrules = [\"EX-FACT-001\"]\nrelease = true\n")
+	// default static defers legacy external evidence rule
+	defRes := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	if defRes.Exit != 0 {
+		t.Fatalf("default static defer exit=%d\n%s", defRes.Exit, defRes.Stdout)
+	}
 	runFail := func(name, wantSubstr string, factsJSON string, mutate func(map[string]any)) {
 		t.Helper()
 		fx.writeEvidence(t, factsJSON, mutate)
-		res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+		refreshLock(t, dir)
+		res := runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 		rep := parseM61(t, res.Stdout)
 		if res.Exit != 2 {
 			t.Fatalf("%s 应返回 2: %d %s", name, res.Exit, res.Stdout)
@@ -346,7 +353,8 @@ func TestX09FactsEvidenceSafety(t *testing.T) {
  {"case":"diffcase","actual":"x","expected":"y"}
 ]}`
 	fx.writeEvidence(t, missingScenario, nil)
-	res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	refreshLock(t, dir)
+	res := runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep := parseM61(t, res.Stdout)
 	if res.Exit != 2 {
 		t.Fatalf("缺场景应返回 2: %d", res.Exit)
@@ -421,7 +429,8 @@ func TestX09FactsEvidenceSafety(t *testing.T) {
 	// 证据文件缺失且夹具存在：生产不得回退夹具。
 	evPath := filepath.Join(dir, ".yofut", "evidence", factsRuleID+".json")
 	_ = os.Remove(evPath)
-	res = runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
+	refreshLock(t, dir)
+	res = runYofut(t, dir, nil, "check", "--mode", "auto", "--release", "--frozen", "--format", "json", "--root", dir)
 	rep = parseM61(t, res.Stdout)
 	if res.Exit != 2 {
 		t.Fatalf("缺生产证据应阻断: %d %s", res.Exit, res.Stdout)

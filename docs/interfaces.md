@@ -175,3 +175,15 @@ exclude = ["vendor/**"]
 - 工具候选：`report.resolution[]` 新增 `candidateCount/eligibleCount/rejectedCount/nextStep`，未批准缓存候选项以元数据登记但不探测不执行；文本默认每工具一条候选摘要，拒绝路径仅在 `--verbose`/`doctor --deep`/JSON 展开；能力进度事件键为 工程/目标/工具/能力/状态/原因，重复事件抑制。
 - PlatformIO 扩展：支持 `[platformio] boards_dir`（工作区内安全目录）、`${env.X}`/`${section.key}`/`${platformio.X}`/`${this.X}` 变量展开（循环与未解析单列警告）、列表变量展开；多环境均在观测树分别报告；`board_build.mcu` 与开发板 `build.mcu` 冲突单列并按显式覆盖；`build_flags` 列表变量按空白展开。
 - Rust/嵌入式证据：项目 `rust-toolchain.toml`、`rust/.cargo/config.toml` 的 target 与 `.tools/rustup`、`.tools/cargo` 可自动发现为项目隔离候选（自定义别名仅在工具真实路径+摘要获 `trust approve-tool` 后执行，未批准只报告）；`clippy-driver` 存在时同样核验真实路径与摘要；`report.executions[]` 新增 `args/includes/macros`，GCC 证据记录实际 `-dumpmachine`、编译参数、包含目录与宏；缺失生成头单独分类 `missing_generated_header`。
+
+## M6.3 分阶段检查与证据
+
+- 阶段：默认 `check` 为 `static`；`--ci` 增加显式 `ci` 步骤；`--release` 优先于 `--ci` 且执行全部步骤；单独 `--frozen` 不提升阶段。`--mode basic/auto/native` 与阶段正交（basic 零子进程；release 拒绝 basic 与 `--project`）。
+- 阶段声明：本地策略根可选 `stages.json`（`{"schema":1,"rules":{ID:[{op,cases,stage}]}}`）严格覆盖同来源计划；schema 2 计划支持步骤内联 `stage`；禁止同一规则双写。默认推断：调用/符号/依赖图/数据流/ABI/源码检查为 `static`；`evidence.bound`、`artifact.layout/image/link` 为 `release`；`artifact.digest` 仅当批准清单条目均明确为仓内冻结源码或规则清单时进入 `static`。
+- 锁：`localSources[].stagesDigest` 覆盖 stages.json 与 schema 2 内联阶段；旧锁仅缺该摘要时普通检查提示迁移而冻结拒绝，绝不自动改写。证据目录摘要只在 release 阶段计算。
+- 报告：新增 `stage`、`stageCounts{rulesActive,rulesDeferred,stepsActive,stepsDeferred}`；`coverage[]` 增加 `stage`、`activeSteps`、`deferredSteps` 与逐步 `steps[{index,op,cases,stage,state,reason}]`；全延期规则状态为 `deferred`，不计入 passed/partial/notRun/failure，不触发 `YF-BASE-003`。阶段计数与逐规则/逐步骤守恒。
+- 惰性读取：延期的证据、ELF/MAP/布局与批准输入不 stat、散列、解析、校验或枚举；活动场景才创建 facts.Spec 子集并求值；不可信/缺失证据不对空输入求值。
+- 语义边界：未知动态边、接口动态分派、无法解析的 ISR 回调等日常保留 `partial` 与一次风险提示（`unknown_edges`/`unknown_edges_partial`/`guard_unproven` 等稳定码），发布要求补足并阻断。
+- 调用图与嵌入式：Go 入口按构建标签、包路径、接收者解析，裸调用优先非方法函数；ISR 支持属性、`attachInterrupt`、`attachInterruptArg`、`gpio_isr_handler_add`、`esp_intr_alloc` 实际回调参数与 Rust 注册点；无入口不得假通过。Rust `::` 与点号只合并同位置同对象，C++ `new` 与 Rust 构造器分离。
+- 退出码与发布资格：必需执行故障或发布完整性缺失为 2；否则 forbid/error 为 1；其余为 0。非发布报告 `releaseEligible` 恒为 false；发布退出 0 当且仅当 `releaseEligible=true`；基线命中、partial 声明规则、未批准工具、非精确锁、缺必需步骤分别给出阻断原因。
+- 证据命令：`yofut evidence list --format json --root <绝对路径>` 只读输出 `schema=1` 与 `requests[{rule,ruleDigest,sourceDigest,project,target,planDigest,scenarios}]`，摘要来自真实解析且不读取证据；`status` 区分 `deferred/missing/unapproved/expired/artifact_missing/unbound/invalid/verifiable`；`verify` 只读并复用发布退出码。发布要求原始观察记录 `.yofut/evidence/artifacts/` 含 `request`（逐字段绑定 rule/ruleDigest/sourceDigest/project/target/planDigest/scenarios）并与证据包 `facts` 一致；拒绝替换、重复字段、夹具/越界链接、跨环境复用、过期结果与未批准工具/采集器。旧格式可读取但缺强绑定为 `evidence_unbound`，不得获得发布资格。

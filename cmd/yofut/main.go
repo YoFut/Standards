@@ -339,9 +339,9 @@ func usageText() string {
   --quiet            仅输出错误/故障与最终摘要
   --no-color / --no-progress  等价于 --color never / --progress none
   --deep              doctor 深度探测（复用真实执行计划）
-  --ci                非交互模式，不改变 warn 级别
-  --frozen            严格校验锁文件摘要
-  --release           强制完整发布证据（仅 check）
+  --ci                在 static 基础上增加显式 ci 步骤；不改变 warn 级别
+  --frozen            严格校验锁文件摘要（不提升阶段）
+  --release           完整发布阶段与证据（仅 check；优先于 --ci；拒绝 basic/--project）
   --preset <名称>     init 使用的预设
   --update            显式更新锁文件（lock 命令）
 
@@ -355,6 +355,7 @@ func usageText() string {
   discover            仅读取声明性元数据，输出现有/候选工程与冲突
   trust list|approve-tool|approve-collector|revoke-tool  管理本地工具与 facts 采集器信任审批
   facts verify [--rule ID]  离线验证本地 facts-v1 规则命中/通过夹具（仅自测，不进入生产）
+  evidence list|status|verify  只读证据请求、状态与完整验证（--release 用于完整证据检查）
   evidence list|status|verify  只读证据请求、状态分类与完整验证（不调用采集器）
   lint                快速静态检查（默认 basic，不具发布资格）
   check [PATH]        执行所选预设全部要求（默认 auto；PATH 可为目录或单文件）

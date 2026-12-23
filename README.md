@@ -1,5 +1,7 @@
 # YoFut Standards
 
+M6.3 在 M6.2 基础上实现[分阶段检查与发布证据](docs/m6.3.md)与 [Z01–Z24 验收](docs/m6.3-acceptance.md)：默认静态阶段、CI/发布增量、延期状态与惰性证据/输入读取、stages.json/schema2 阶段声明与锁迁移、调用图未知边与 ISR 发现、诊断去重、`evidence list/status/verify` 与原始记录强绑定、统一退出码与发布资格。迁移见 [M6.3 迁移说明](docs/m6.3-migration.md)，结果见 [M6.3 进度](docs/m6.3-progress.md)。候选版本 `0.6.3-dev`（未签名、未发布）。
+
 M6.2 在 M6.1 基础上实现[本地分析计划](docs/m6.2-plans.md)、[M6.2 设计](docs/m6.2.md)与 [Y01–Y24 验收](docs/m6.2-acceptance.md)：严格计划加载与锁迁移、受限静态/数据流/控制流/ABI/构建产物操作、批准输入清单、缺失证据原因码与聚合、工具候选摘要与进度事件去重、PlatformIO 变量/自定义 board 多环境、Rust 隔离工具链自动发现与 GCC/G++ 证据增强。本地候选包为 `0.6.2-dev`（未签名、未发布）；执行结果与阻塞见 [M6.2 进度](docs/m6.2-progress.md)。
 
 上一轮 M6.1 实现[本地工具与诊断可信度](docs/m6.1.md)与 [X01–X24 验收](docs/m6.1-acceptance.md)，进度见 [M6.1 进度](docs/m6.1-progress.md)。
@@ -15,6 +17,7 @@ M6 混合语言分析按[单 EXE 混合分析](docs/m6.md)、[版本范围](docs
 | 服务与客户端开发者 | [Go、数据库、TypeScript、React、Vue 和 Node.js](docs/application.md) |
 | 私有项目维护者 | [本地规则迁移与加载契约](docs/local-policy.md) |
 | M6 使用与交接 | [M6 规范](docs/m6.md) → [兼容矩阵](docs/compatibility-report.md) → [规则能力清单](docs/m6-capabilities.md) → [M6 进度](docs/m6-progress.md) |
+| M6.3 使用与交接 | [M6.3 设计](docs/m6.3.md) → [接口约定](docs/interfaces.md) → [M6.3 验收](docs/m6.3-acceptance.md) → [M6.3 迁移](docs/m6.3-migration.md) → [M6.3 进度](docs/m6.3-progress.md) |
 | M6.2 使用与交接 | [M6.2 设计](docs/m6.2.md) → [分析计划契约](docs/m6.2-plans.md) → [接口约定](docs/interfaces.md) → [M6.2 验收](docs/m6.2-acceptance.md) → [M6.2 进度](docs/m6.2-progress.md) |
 | M6.1 使用与交接 | [M6.1 设计](docs/m6.1.md) → [接口约定](docs/interfaces.md) → [M6.1 验收](docs/m6.1-acceptance.md) → [M6.1 进度](docs/m6.1-progress.md) |
 | 版本策略维护者 | [版本范围](docs/compatibility.md) → [targets.toml](compatibility/targets.toml) → 运行 `yofut compatibility matrix` |
