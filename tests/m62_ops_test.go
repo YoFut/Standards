@@ -644,3 +644,84 @@ func TestArtifactDigestHelper(t *testing.T) {
 	_ = hex.EncodeToString
 	_ = binary.LittleEndian
 }
+
+func TestM62SimpleNameMatchesQualifiedCalls(t *testing.T) {
+	// flow.lifecycle：工厂/释放为接收者方法调用（g.transactionContext / cancel）应被识别。
+	rule := ruleTOMLWithCases("error", `["x"]`, `[{"case":"x","field":"calls","op":"ge","value":1}]`)
+	plan := `{
+ "schema":1,"rule":"EX-PLAN-001","include":["internal/**"],
+ "steps":[
+  {"op":"call.argument","cases":["x"],
+   "args":{"receiver":"","members":["transactionContext"],"index":0,"literal":false,"total":"calls","matched":"calls"},
+   "outputs":{"x":["calls"]}},
+  {"op":"flow.lifecycle","cases":[],
+   "args":{"parent":"r.Context","factory":"transactionContext","release":"cancel","allExits":true},
+   "outputs":{}}
+ ]}`
+	hit := setupCustomPlan(t, rule, plan, map[string]string{
+		"internal/gw/gw.go": `package gw
+type G struct{}
+func (g *G) doWork(r *R) { g.transactionContext(r.Context()) }
+func (g *G) transactionContext(c Ctx) Ctx { return c }
+`,
+	}, []string{"internal/**"})
+	res := runYofut(t, hit, nil, "check", "--mode", "basic", "--format", "json", "--root", hit)
+	if res.Exit != 1 {
+		t.Fatalf("方法形式的生命周期未释放应命中: %d\n%s", res.Exit, res.Stdout)
+	}
+	pass := setupCustomPlan(t, rule, plan, map[string]string{
+		"internal/gw/gw.go": `package gw
+type G struct{}
+func (g *G) doWork(r *R) { _, cancel := g.transactionContext(r.Context()); defer cancel() }
+func (g *G) transactionContext(c Ctx) (Ctx, func()) { return c, func(){} }
+`,
+	}, []string{"internal/**"})
+	res = runYofut(t, pass, nil, "check", "--mode", "basic", "--format", "json", "--root", pass)
+	if res.Exit != 0 {
+		t.Fatalf("方法形式的生命周期已释放应通过: %d\n%s", res.Exit, res.Stdout)
+	}
+	// flow.dominates：守卫/接收端用简单名匹配方法调用 g.authorizeBusinessPeer / g.bindingForDevice。
+	dRule := ruleTOMLWithCases("error", `["p"]`, `[
+ {"case":"p","field":"paths","op":"ge","value":1},
+ {"case":"p","field":"authorized","op":"same","value":"paths"}
+]`)
+	dPlan := `{
+ "schema":1,"rule":"EX-PLAN-001","include":["internal/**"],
+ "steps":[{"op":"flow.dominates","cases":["p"],
+  "args":{"roots":["requirePeer"],"guards":["authorizeBusinessPeer"],"sinks":["bindingForDevice"],
+   "requireErrorReturn":true,"total":"paths","matched":"authorized"},
+  "outputs":{"p":["paths","authorized"]}}]
+}`
+	dPass := setupCustomPlan(t, dRule, dPlan, map[string]string{
+		"internal/gw/gw.go": `package gw
+type G struct{}
+func (g *G) requirePeer(r *R, id string) error {
+  if err := g.authorizeBusinessPeer(r); err != nil { return err }
+  g.bindingForDevice(id)
+  return nil
+}
+func (g *G) authorizeBusinessPeer(r *R) error { return nil }
+func (g *G) bindingForDevice(id string) {}
+`,
+	}, []string{"internal/**"})
+	res = runYofut(t, dPass, nil, "check", "--mode", "basic", "--format", "json", "--root", dPass)
+	if res.Exit != 0 {
+		t.Fatalf("方法形式受守卫支配路径应通过: %d\n%s", res.Exit, res.Stdout)
+	}
+	dHit := setupCustomPlan(t, dRule, dPlan, map[string]string{
+		"internal/gw/gw.go": `package gw
+type G struct{}
+func (g *G) requirePeer(r *R, id string) error {
+  g.authorizeBusinessPeer(r)
+  g.bindingForDevice(id)
+  return nil
+}
+func (g *G) authorizeBusinessPeer(r *R) error { return nil }
+func (g *G) bindingForDevice(id string) {}
+`,
+	}, []string{"internal/**"})
+	res = runYofut(t, dHit, nil, "check", "--mode", "basic", "--format", "json", "--root", dHit)
+	if res.Exit != 1 {
+		t.Fatalf("方法形式忽略守卫错误应命中: %d\n%s", res.Exit, res.Stdout)
+	}
+}

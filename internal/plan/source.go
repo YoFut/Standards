@@ -349,33 +349,67 @@ func matchAny(globs []string, rel string) bool {
 }
 
 // matchQualified 以解析后的限定名/简单名匹配 glob 风格符号模式（* 匹配任意字符）。
+// 简单名同时匹配限定名的末段（如 transactionContext 匹配 g.transactionContext）。
 func matchQualified(pattern, name string) bool {
-	if pattern == name {
-		return true
+	if pattern == "" || name == "" {
+		return false
 	}
 	if strings.HasPrefix(pattern, "property:") || strings.HasPrefix(pattern, "flag:") {
 		return false
 	}
-	if strings.ContainsAny(pattern, "*?") {
-		return matchPiece(pattern, name)
+	if pattern == name {
+		return true
 	}
-	// 无通配符时允许末段精确匹配（例如 malloc 匹配 std::malloc 的末段）。
-	if strings.Contains(pattern, ".") || strings.Contains(pattern, "::") {
-		last := name
-		if idx := strings.LastIndex(name, "::"); idx >= 0 {
-			last = name[idx+2:]
+	pNorm := strings.ReplaceAll(pattern, "::", ".")
+	if strings.ContainsAny(pattern, "*?") {
+		for _, v := range symbolVariants(name) {
+			if matchPiece(pattern, v) || matchPiece(pNorm, strings.ReplaceAll(v, "::", ".")) {
+				return true
+			}
 		}
-		if idx := strings.LastIndex(last, "."); idx >= 0 {
-			last = name[idx+1:]
+		return false
+	}
+	if !strings.Contains(pattern, ".") && !strings.Contains(pattern, "::") {
+		for _, v := range symbolVariants(name) {
+			vn := strings.ReplaceAll(v, "::", ".")
+			if vn == pattern || strings.HasSuffix(vn, "."+pattern) {
+				return true
+			}
 		}
-		plast := pattern
-		if idx := strings.LastIndex(plast, "::"); idx >= 0 {
-			plast = plast[idx+2:]
+		return false
+	}
+	for _, v := range symbolVariants(name) {
+		vn := strings.ReplaceAll(v, "::", ".")
+		if vn == pNorm || strings.HasSuffix(vn, "."+pNorm) {
+			return true
 		}
-		if idx := strings.LastIndex(plast, "."); idx >= 0 {
-			plast = plast[idx+1:]
-		}
-		return plast == last && (strings.HasSuffix(name, pattern) || strings.HasSuffix(name, "::"+strings.ReplaceAll(pattern, ".", "::")))
 	}
 	return false
+}
+
+// symbolVariants 返回符号名及其去掉 new 前缀、逐段后缀形式，用于限定名匹配。
+func symbolVariants(name string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	add(name)
+	base := name
+	if strings.HasPrefix(base, "new ") {
+		base = strings.TrimPrefix(base, "new ")
+		add(base)
+	}
+	for _, candidate := range []string{name, base} {
+		norm := strings.ReplaceAll(candidate, "::", ".")
+		parts := strings.Split(norm, ".")
+		for i := 0; i < len(parts); i++ {
+			add(strings.Join(parts[i:], "."))
+		}
+	}
+	return out
 }
