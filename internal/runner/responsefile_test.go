@@ -21,7 +21,7 @@ func TestBuildResponseFileQuotesAndEscapes(t *testing.T) {
 	if !strings.Contains(text, `"-IC:/a b/inc"`+"\n") {
 		t.Fatalf("含空格参数应被引用: %q", text)
 	}
-	if !strings.Contains(text, `"-DNAME=\"x\y\""`) {
+	if !strings.Contains(text, `"-DNAME=\"x\\y\""`) {
 		t.Fatalf("引号与反斜杠应转义: %q", text)
 	}
 	if _, err := buildResponseFile([]string{"-DX=1\n-I/etc"}); err == nil {
