@@ -60,6 +60,7 @@ type Result struct {
 	Capabilities []report.Capability
 	Resolution   []report.ResolutionEntry
 	Executions   []report.Execution
+	Warnings     []report.ToolWarning
 }
 
 // planRule 表示已实现且将交给引擎执行的规则。
@@ -541,7 +542,7 @@ func Run(ctx context.Context, opt Options) Result {
 				failGroups[code] = append(failGroups[code], f)
 			}
 			for _, rd := range out.Diags {
-				key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
+				key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + strings.ReplaceAll(rd.Symbol, "::", ".")
 				if seenDiag[key] {
 					continue
 				}
@@ -559,6 +560,7 @@ func Run(ctx context.Context, opt Options) Result {
 				res.Evidence = append(res.Evidence, tagEvidence([]report.Evidence{out.Evidence}, opt)...)
 			}
 			res.Executions = append(res.Executions, out.Executions...)
+			res.Warnings = append(res.Warnings, out.Warnings...)
 		}
 		// 失败事件按原因码合并，避免逐规则进度风暴。
 		for _, code := range failOrder {
@@ -581,9 +583,11 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 		coverageState := map[string]string{}
 		coverageFiles := map[string]int{}
+		coverageCode := map[string]string{}
 		for _, c := range res.Coverage {
 			coverageState[c.ID] = c.State
 			coverageFiles[c.ID] = c.Files
+			coverageCode[c.ID] = c.ReasonCode
 		}
 		for _, sr := range opt.Selection.Rules {
 			if sr.Rule.ID == base003.Rule.ID {
@@ -598,6 +602,9 @@ func Run(ctx context.Context, opt Options) Result {
 				continue
 			}
 			if state == "deferred" {
+				continue
+			}
+			if state == "partial" && semanticBoundaryCode(coverageCode[sr.Rule.ID]) {
 				continue
 			}
 			switch state {

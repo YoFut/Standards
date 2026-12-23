@@ -276,3 +276,16 @@ func StepStages(pl *Plan) []string {
 	}
 	return out
 }
+
+// EvidenceStepActive 判断计划中是否存在在当前阶段活动的 evidence.bound 步骤。
+func EvidenceStepActive(pl *Plan, stage string) bool {
+	if pl == nil {
+		return false
+	}
+	for _, step := range pl.Steps {
+		if step.Op == "evidence.bound" && StepActive(step, stage) {
+			return true
+		}
+	}
+	return false
+}

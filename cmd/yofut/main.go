@@ -301,6 +301,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdTrust(opt, rest, stdout, stderr)
 	case "facts":
 		return cmdFacts(opt, rest, stdout, stderr)
+	case "evidence":
+		return cmdEvidence(opt, rest, stdout, stderr)
 	case "compatibility":
 		return cmdCompatibility(opt, rest, stdout, stderr)
 	case "lock":
@@ -353,6 +355,7 @@ func usageText() string {
   discover            仅读取声明性元数据，输出现有/候选工程与冲突
   trust list|approve-tool|approve-collector|revoke-tool  管理本地工具与 facts 采集器信任审批
   facts verify [--rule ID]  离线验证本地 facts-v1 规则命中/通过夹具（仅自测，不进入生产）
+  evidence list|status|verify  只读证据请求、状态分类与完整验证（不调用采集器）
   lint                快速静态检查（默认 basic，不具发布资格）
   check [PATH]        执行所选预设全部要求（默认 auto；PATH 可为目录或单文件）
   docs generate|check 生成或只读核验规则参考页

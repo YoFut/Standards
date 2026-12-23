@@ -542,7 +542,7 @@ func (r *Report) dedupe() {
 	seenDiag := map[string]bool{}
 	diags := make([]Diagnostic, 0, len(r.Diagnostics))
 	for _, d := range r.Diagnostics {
-		key := strings.Join([]string{d.ID, d.Severity, d.Path, fmt.Sprint(d.Line), fmt.Sprint(d.Column), d.Symbol, d.Project, d.Target}, "|")
+		key := strings.Join([]string{d.ID, d.Severity, d.Path, fmt.Sprint(d.Line), fmt.Sprint(d.Column), strings.ReplaceAll(d.Symbol, "::", "."), d.Project, d.Target}, "|")
 		if seenDiag[key] {
 			continue
 		}

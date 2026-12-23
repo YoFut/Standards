@@ -24,6 +24,7 @@ type factsOutcome struct {
 	Coverage   report.Coverage
 	Evidence   report.Evidence
 	Executions []report.Execution
+	Warnings   []report.ToolWarning
 }
 
 // factsShared 是单次目标执行内 facts/plan 规则共享的只读缓存。
@@ -182,13 +183,24 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 		coverage.State = "partial"
 		coverage.Reason = "[" + topCode + "] " + reason
 		coverage.ReasonCode = "evidence_incomplete"
+		if semanticBoundaryCode(topCode) {
+			coverage.ReasonCode = topCode
+		}
 		coverage.Category = "partial"
 		exec.ParseStatus = "incomplete"
 		exec.FailureCode = topCode
 		exec.Reason = truncateText(coverage.Reason, 240)
-		if catalogMandatory(pr.Severity) {
+		semantic := semanticBoundaryCode(topCode)
+		if catalogMandatory(pr.Severity) && (stage == plan.StageRelease || !semantic) {
 			out.Failures = append(out.Failures, report.Failure{
 				Kind: "coverage", Rule: r.ID, Message: coverage.Reason, ReasonCode: topCode,
+			})
+		}
+		if semantic && stage != plan.StageRelease {
+			out.Warnings = append(out.Warnings, report.ToolWarning{
+				Project: opt.Project, Target: opt.Target, Engine: r.Engine, Tool: "facts.v1",
+				Title:  "语义边界未完全证明（" + topCode + "）",
+				Detail: truncateText(coverage.Reason, 200), Impact: "日常保留 partial 风险提示；发布要求补足", Count: 1,
 			})
 		}
 		return finish(out)
@@ -356,7 +368,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 	var out factsOutcome
 	seenDiag := map[string]bool{}
 	addDiag := func(path string, line, col int, symbol string) {
-		key := fmt.Sprintf("%s|%d|%d|%s", path, line, col, symbol)
+		key := fmt.Sprintf("%s|%d|%d|%s", path, line, col, strings.ReplaceAll(symbol, "::", "."))
 		if seenDiag[key] {
 			return
 		}
@@ -399,13 +411,24 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		coverage.State = "partial"
 		coverage.Reason = "[" + topCode + "] " + reason
 		coverage.ReasonCode = "evidence_incomplete"
+		if semanticBoundaryCode(topCode) {
+			coverage.ReasonCode = topCode
+		}
 		coverage.Category = "partial"
 		exec.ParseStatus = "incomplete"
 		exec.FailureCode = topCode
 		exec.Reason = truncateText(coverage.Reason, 240)
-		if catalogMandatory(pr.Severity) {
+		semantic := semanticBoundaryCode(topCode)
+		if catalogMandatory(pr.Severity) && (stage == plan.StageRelease || !semantic) {
 			out.Failures = append(out.Failures, report.Failure{
 				Kind: "coverage", Rule: r.ID, Message: coverage.Reason, ReasonCode: topCode,
+			})
+		}
+		if semantic && stage != plan.StageRelease {
+			out.Warnings = append(out.Warnings, report.ToolWarning{
+				Project: opt.Project, Target: opt.Target, Engine: r.Engine, Tool: "facts.v1",
+				Title:  "语义边界未完全证明（" + topCode + "）",
+				Detail: truncateText(coverage.Reason, 200), Impact: "日常保留 partial 风险提示；发布要求补足", Count: 1,
 			})
 		}
 		return finish(out)
@@ -484,4 +507,13 @@ func normalizeStageOpt(stage string) string {
 		return stage
 	}
 	return plan.StageStatic
+}
+
+// semanticBoundaryCode 判断是否为分析能力边界类原因码（非引擎异常/配置错误）。
+func semanticBoundaryCode(code string) bool {
+	switch code {
+	case "unknown_edges", "unknown_edges_partial", "guard_unproven", "isr_unresolved", "isr_no_entry":
+		return true
+	}
+	return false
 }

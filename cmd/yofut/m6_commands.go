@@ -280,6 +280,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		}
 		emit(progress.Event{Kind: progress.KindTargetEnd, Project: tp.Target.Project, Target: tp.Target.Name, KindName: tp.Target.Kind, Files: tp.Files, Rules: len(tp.Sel.Rules), Forbids: tf, Errors: te, Warns: tw, Failures: len(res.Failures), Duration: time.Since(targetStart)})
 		rep.Diagnostics = append(rep.Diagnostics, res.Diagnostics...)
+		rep.Warnings = append(rep.Warnings, res.Warnings...)
 		rep.Coverage = append(rep.Coverage, res.Coverage...)
 		rep.Failures = append(rep.Failures, res.Failures...)
 		rep.Skipped = append(rep.Skipped, res.Skipped...)
@@ -355,7 +356,7 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		seen := map[string]bool{}
 		deduped := make([]report.Diagnostic, 0, len(rep.Diagnostics))
 		for _, d := range rep.Diagnostics {
-			key := d.ID + "|" + d.Project + "|" + d.Target + "|" + d.Path + "|" + fmt.Sprint(d.Line, "|", d.Column, "|", d.Symbol)
+			key := d.ID + "|" + d.Project + "|" + d.Target + "|" + d.Path + "|" + fmt.Sprint(d.Line, "|", d.Column, "|", strings.ReplaceAll(d.Symbol, "::", "."))
 			if seen[key] {
 				continue
 			}

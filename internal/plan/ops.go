@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -88,6 +89,9 @@ func loadFiles(files []string, ctx Context) ([]*SourceFile, []Issue) {
 			continue
 		}
 		if f.Lang == "" {
+			continue
+		}
+		if f.Lang == "go" && goBuildExcluded(f.Data) {
 			continue
 		}
 		out = append(out, f)
@@ -1204,6 +1208,7 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 		}
 		idx := BuildFuncIndex(src)
 		var rootFns []int
+		var unknown []string
 		incompleteReason := ""
 		var approvedRoots []string
 		for _, r := range roots {
@@ -1226,17 +1231,31 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 				argIdx, _ := strconv.Atoi(parts[1])
 				for _, fn := range idx.Funcs {
 					for _, call := range fn.Calls {
-						if matchQualified(parts[0], call.Name) && argIdx >= 0 && argIdx < call.ArgCount {
-							arg := call.Args[argIdx]
-							if len(arg) == 1 && arg[0].Kind == 'I' {
-								rootFns = append(rootFns, idx.MatchFuncName(arg[0].Text)...)
+						if matchQualified(parts[0], call.Name) || matchQualified(parts[0], call.Callee) {
+							if argIdx < 0 || argIdx >= call.ArgCount {
+								continue
 							}
+							name, ok := callbackFromArg(call.Args[argIdx])
+							if !ok {
+								unknown = append(unknown, fmt.Sprintf("%s:%d 回调参数无法解析 (%s)", fn.File.Rel, call.Line, call.Name))
+								continue
+							}
+							rootFns = append(rootFns, idx.MatchFuncName(name)...)
 						}
 					}
 				}
 			default:
-				// 属性入口（如 IRAM_ATTR）或符号名
-				found := idx.MatchFuncName(r)
+				// 属性入口（如 IRAM_ATTR）、ISR 自动发现集合或符号名。
+				if r == "@isr" || r == "isr" {
+					found := isrRootIndices(idx)
+					if len(found) == 0 {
+						incompleteReason = "未找到 ISR 注册入口（扫描不完整或缺少明确依据时不得视为通过）"
+					} else {
+						rootFns = append(rootFns, found...)
+					}
+					continue
+				}
+				found := matchGraphRoot(idx, r, ctx)
 				if len(found) == 0 {
 					found = matchAttributeRootIndices(idx, r)
 				}
@@ -1269,7 +1288,6 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 		var reachCalls []Call
 		var reachFuncs []int
 		var reachFuncMeta []struct{ pkg, file, name string }
-		unknown := []string{}
 		for len(queue) > 0 {
 			n := queue[0]
 			queue = queue[1:]
@@ -1291,9 +1309,21 @@ func opGraphReachable(step Step, files []string, ctx Context) stepResult {
 						queue = append(queue, t)
 					}
 				}
-				// 局部变量/参数作为可调用对象视为未知边
+				// 局部变量/参数作为可调用对象、接口动态分派与歧义方法视为未知边。
 				if len(targets) == 0 && call.Recv == "" && isLocalCallable(fn, call.Callee) {
 					unknown = append(unknown, fmt.Sprintf("%s:%d %s", fn.File.Rel, call.Line, call.Name))
+				}
+				if len(targets) == 0 && call.Recv != "" {
+					recvRoot := call.Recv
+					if dot := strings.IndexAny(recvRoot, ".:"); dot >= 0 {
+						recvRoot = recvRoot[:dot]
+					}
+					if isLocalCallable(fn, recvRoot) || isLocalValue(fn, recvRoot) {
+						unknown = append(unknown, fmt.Sprintf("%s:%d %s (动态分派)", fn.File.Rel, call.Line, call.Name))
+					}
+				}
+				if len(targets) > 1 && call.Recv != "" && isLocalValue(fn, firstSeg(call.Recv)) {
+					unknown = append(unknown, fmt.Sprintf("%s:%d %s (歧义接收者)", fn.File.Rel, call.Line, call.Name))
 				}
 			}
 		}
@@ -2559,3 +2589,184 @@ func removeString(list []string, s string) []string {
 	}
 	return out
 }
+
+// goBuildExcluded 粗略判断 Go 构建标签是否排除当前平台或标记 ignore。
+func goBuildExcluded(data []byte) bool {
+	lines := strings.Split(string(data), "\n")
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "package ") {
+			break
+		}
+		if strings.HasPrefix(t, "//go:build") || strings.HasPrefix(t, "// +build") {
+			expr := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(t, "//go:build"), "// +build"))
+			if expr == "ignore" {
+				return true
+			}
+			for _, token := range strings.FieldsFunc(expr, func(r rune) bool { return r == ' ' || r == '&' || r == '|' || r == '(' || r == ')' || r == ',' }) {
+				neg := strings.HasPrefix(token, "!")
+				tag := strings.TrimPrefix(token, "!")
+				if tag == "ignore" && !neg {
+					return true
+				}
+				if knownOS[tag] || knownArch[tag] {
+					match := tag == currentOS || tag == currentArch
+					if (match && neg) || (!match && !neg) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+var currentOS = goos()
+var currentArch = goarch()
+var knownOS = map[string]bool{"linux": true, "windows": true, "darwin": true, "freebsd": true, "js": true, "wasm": true}
+var knownArch = map[string]bool{"amd64": true, "arm64": true, "386": true, "arm": true, "riscv64": true, "wasm": true}
+
+// callbackFromArg 从回调参数中解析函数名，支持 &fn、fn as _、static_cast<...>(&fn) 等。
+func callbackFromArg(arg []Token) (string, bool) {
+	if len(arg) == 0 {
+		return "", false
+	}
+	for i, t := range arg {
+		if t.Text == "as" && i > 0 && arg[i-1].Kind == 'I' {
+			return arg[i-1].Text, true
+		}
+	}
+	skip := map[string]bool{"&": true, "*": true, "static_cast": true, "reinterpret_cast": true, "const_cast": true,
+		"void": true, "const": true, "volatile": true, "nullptr": true, "true": true, "false": true, "sizeof": true, "AS": true}
+	last := ""
+	for _, t := range arg {
+		if t.Kind == 'I' && !skip[t.Text] {
+			last = t.Text
+		}
+	}
+	if last == "" {
+		return "", false
+	}
+	return last, true
+}
+
+// isrRootIndices 自动发现常见 ISR 注册方式与 ISR 属性入口。
+func isrRootIndices(idx *FuncIndex) []int {
+	var out []int
+	type regSpec struct {
+		name string
+		arg  int
+	}
+	specs := []regSpec{
+		{"attachInterrupt", 1}, {"attachInterruptArg", 1},
+		{"gpio_isr_handler_add", 1}, {"esp_intr_alloc", 2},
+	}
+	for _, fn := range idx.Funcs {
+		for _, call := range fn.Calls {
+			for _, sp := range specs {
+				if matchQualified(sp.name, call.Name) || matchQualified(sp.name, call.Callee) {
+					if sp.arg < call.ArgCount {
+						if name, ok := callbackFromArg(call.Args[sp.arg]); ok {
+							out = append(out, idx.MatchFuncName(name)...)
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, attr := range []string{"IRAM_ATTR", "__attribute__", "interrupt", "#[interrupt]"} {
+		out = append(out, matchAttributeRootIndices(idx, attr)...)
+	}
+	return uniqueInts(out)
+}
+
+// matchGraphRoot 按包路径、接收者与文件解析入口，避免其他 main 或同名方法污染。
+func matchGraphRoot(idx *FuncIndex, root string, ctx Context) []int {
+	if ids, ok := idx.ByQual[root]; ok && len(ids) > 0 {
+		return ids
+	}
+	if names := idx.BySimple[root]; len(names) > 0 {
+		var out []int
+		for _, i := range names {
+			if !idx.Funcs[i].IsMethod {
+				out = append(out, i)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+		return names
+	}
+	// 限定入口：包路径/包名.main 或 Type.Method
+	dot := strings.LastIndex(root, ".")
+	if dot < 0 {
+		return nil
+	}
+	prefix, sym := root[:dot], root[dot+1:]
+	var out []int
+	for i, fn := range idx.Funcs {
+		if fn.Name != sym && fn.Qualified != root {
+			continue
+		}
+		if fn.RecvType != "" && fn.RecvType == prefix {
+			out = append(out, i)
+			continue
+		}
+		if fn.File.Lang == "go" {
+			pkgPath := goPackageImportPath(ctx.Root, fn.File.Rel)
+			pkgName := goPackageName(fn.File)
+			if strings.Contains(prefix, "/") {
+				if pkgPath == prefix || strings.HasSuffix(pkgPath, "/"+prefix) || pkgPath == strings.TrimSuffix(prefix, "/") {
+					out = append(out, i)
+				}
+			} else if pkgName == prefix || strings.HasSuffix(pkgPath, "/"+prefix) || pkgPath == prefix {
+				out = append(out, i)
+			}
+		}
+	}
+	return uniqueInts(out)
+}
+
+func goPackageName(f *SourceFile) string {
+	toks := f.Tokens
+	for i := 0; i+1 < len(toks); i++ {
+		if toks[i].Text == "package" && toks[i+1].Kind == 'I' {
+			return toks[i+1].Text
+		}
+	}
+	return ""
+}
+
+func isLocalValue(fn FuncNode, name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, p := range fn.Params {
+		if p == name {
+			return true
+		}
+	}
+	body := fn.Body
+	for i := 0; i+2 < len(body); i++ {
+		if body[i].Kind == 'I' && body[i].Text == name && (body[i+1].Text == "=" || body[i+1].Text == ":=") {
+			return true
+		}
+		if body[i].Text == "var" && body[i+1].Kind == 'I' && body[i+1].Text == name {
+			return true
+		}
+		if (body[i].Text == "let" || body[i].Text == "const") && body[i+1].Kind == 'I' && body[i+1].Text == name {
+			return true
+		}
+	}
+	return false
+}
+
+func firstSeg(s string) string {
+	if idx := strings.IndexAny(s, ".:"); idx >= 0 {
+		return s[:idx]
+	}
+	return s
+}
+
+func goos() string   { return runtime.GOOS }
+func goarch() string { return runtime.GOARCH }

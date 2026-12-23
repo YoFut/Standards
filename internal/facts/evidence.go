@@ -49,6 +49,8 @@ type EvidenceResult struct {
 	ArtifactPath   string
 	ArtifactDigest string
 	Complete       bool
+	// StrongBinding 表示原始观察记录含 request 且与证据/当前绑定逐字段一致。
+	StrongBinding bool
 }
 
 // issue 追加带稳定原因码的问题。
@@ -207,6 +209,8 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 		}
 	}
 	// 产物绑定。
+	var rawRecord []byte
+	strongValid := false
 	art, ok := obj["artifact"].(map[string]any)
 	if !ok {
 		res.issue("evidence_invalid", "证据 artifact 缺失或不是对象")
@@ -220,13 +224,133 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 		artDigest, _ := art["digest"].(string)
 		if artPath == "" || artDigest == "" {
 			res.issue("evidence_invalid", "证据 artifact.path 与 artifact.digest 不能为空")
-		} else if err := validateArtifact(rootReal, artPath, artDigest); err != "" {
-			res.issue("evidence_invalid", err)
+		} else if code, msg, data := validateArtifactData(rootReal, artPath, artDigest); code != "" {
+			res.issue(code, msg)
 		} else {
 			res.ArtifactPath = artPath
 			res.ArtifactDigest = artDigest
+			rawRecord = data
 		}
 	}
+	// 工具与原始记录强绑定（发布要求）。
+	if b.RequireStrong {
+		if tool != "" && toolDigest != "" {
+			if b.ToolApproved == nil || !b.ToolApproved(tool, toolDigest) {
+				res.issue("tool_unapproved", fmt.Sprintf("工具 %s 未批准或实际摘要不匹配", tool))
+			}
+		}
+	}
+	if len(rawRecord) > 0 {
+		rawTree, rawIssues, rawErr := parseStrictJSON(rawRecord)
+		if len(rawIssues) > 0 || rawErr != nil {
+			if len(rawIssues) > 0 {
+				res.issue("evidence_invalid", "原始记录无效: "+strings.Join(rawIssues, "；"))
+			} else {
+				res.issue("evidence_invalid", "原始记录 JSON 解析失败")
+			}
+		} else if rawObj, ok := rawTree.(map[string]any); ok {
+			reqRaw, hasReq := rawObj["request"]
+			if !hasReq {
+				if b.RequireStrong {
+					res.issue("evidence_unbound", "证据缺少可信原始记录 request 绑定，不能用于发布")
+				}
+			} else if reqObj, ok := reqRaw.(map[string]any); !ok {
+				res.issue("evidence_invalid", "原始记录 request 必须为对象")
+			} else {
+				allowedReq := map[string]bool{
+					"rule": true, "ruleDigest": true, "sourceDigest": true, "project": true,
+					"target": true, "planDigest": true, "scenarios": true,
+				}
+				for k := range reqObj {
+					if !allowedReq[k] {
+						res.issue("evidence_invalid", "原始记录 request 含未知字段: "+k)
+					}
+				}
+				reqStr := func(key string) string {
+					v, ok := reqObj[key].(string)
+					if !ok || strings.TrimSpace(v) == "" {
+						res.issue("evidence_invalid", "原始记录 request."+key+" 缺失或不是非空字符串")
+						return ""
+					}
+					return v
+				}
+				rRule := reqStr("rule")
+				rRuleDigest := reqStr("ruleDigest")
+				rSource := reqStr("sourceDigest")
+				rProject := reqStr("project")
+				rTarget := reqStr("target")
+				rPlan := reqStr("planDigest")
+				if rRule != "" && rRule != spec.RuleID {
+					res.issue("evidence_invalid", "原始记录 request.rule 与当前规则不一致")
+				}
+				if rRuleDigest != "" && rRuleDigest != b.RuleDigest {
+					res.issue("evidence_expired", "原始记录 request.ruleDigest 与当前规则不一致")
+				}
+				if rSource != "" && b.SourceDigest != "" && rSource != b.SourceDigest {
+					res.issue("evidence_expired", "原始记录 request.sourceDigest 与当前源码不一致")
+				}
+				if rProject != "" && b.Project != "" && rProject != b.Project {
+					res.issue("evidence_invalid", "原始记录 request.project 与当前目标不一致")
+				}
+				if rTarget != "" && b.Target != "" && rTarget != b.Target {
+					res.issue("evidence_invalid", "原始记录 request.target 与当前目标不一致")
+				}
+				if b.PlanDigest == "" {
+					res.issue("evidence_unbound", "当前规则缺少计划摘要，无法完成原始记录 planDigest 绑定")
+				} else if rPlan != "" && rPlan != b.PlanDigest {
+					res.issue("evidence_expired", "原始记录 request.planDigest 与当前计划不一致")
+				}
+				// scenarios 必须与证据 envelope 一致的集合。
+				reqScens := map[string]bool{}
+				if arr, ok := reqObj["scenarios"].([]any); ok {
+					for _, item := range arr {
+						if sv, ok := item.(string); ok && strings.TrimSpace(sv) != "" {
+							reqScens[sv] = true
+						} else {
+							res.issue("evidence_invalid", "原始记录 request.scenarios 含非法值")
+						}
+					}
+				} else {
+					res.issue("evidence_invalid", "原始记录 request.scenarios 缺失或不是数组")
+				}
+				envScens := map[string]bool{}
+				if arr, ok := obj["scenarios"].([]any); ok {
+					for _, item := range arr {
+						if sv, ok := item.(string); ok {
+							envScens[sv] = true
+						}
+					}
+				}
+				if len(reqScens) != len(envScens) {
+					res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
+				} else {
+					for k := range reqScens {
+						if !envScens[k] {
+							res.issue("evidence_invalid", "原始记录 request.scenarios 与证据场景不一致")
+							break
+						}
+					}
+				}
+				// facts 必须与证据 envelope 一致，拒绝替换。
+				rawFacts, hasFacts := rawObj["facts"]
+				if !hasFacts {
+					res.issue("evidence_invalid", "原始记录缺少 facts，无法核对一致性")
+				} else if envFacts, hasEnv := obj["facts"]; !hasEnv {
+					res.issue("evidence_invalid", "证据缺少 facts")
+				} else {
+					rb, rerr1 := json.Marshal(rawFacts)
+					eb, rerr2 := json.Marshal(envFacts)
+					if rerr1 != nil || rerr2 != nil || !bytes.Equal(rb, eb) {
+						res.issue("evidence_invalid", "原始记录 facts 与证据内容不一致（拒绝替换）")
+					} else if len(res.Issues) == 0 {
+						strongValid = true
+					}
+				}
+			}
+		}
+	}
+	res.StrongBinding = strongValid
+
 	// facts 记录。
 	factsTree, hasFacts := obj["facts"]
 	if !hasFacts {
@@ -249,51 +373,54 @@ func LoadProductionEvidence(workspaceRoot string, spec *Spec, b Bindings) Eviden
 	return res
 }
 
-// validateArtifact 校验证据产物路径位于授权证据目录内且摘要匹配。
-func validateArtifact(rootReal, relPath, wantDigest string) string {
+// validateArtifactData 校验证据产物路径位于授权证据目录内且摘要匹配，并返回原始字节。
+func validateArtifactData(rootReal, relPath, wantDigest string) (string, string, []byte) {
 	rel := strings.TrimSpace(relPath)
 	if rel == "" || strings.Contains(rel, "\\") || strings.HasPrefix(rel, "/") || strings.Contains(rel, ":") {
-		return "证据产物路径非法（必须为 / 分隔的相对路径）"
+		return "evidence_invalid", "证据产物路径非法（必须为 / 分隔的相对路径）", nil
 	}
 	for _, seg := range strings.Split(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." {
-			return "证据产物路径含非法段: " + rel
+			return "evidence_invalid", "证据产物路径含非法段: " + rel, nil
 		}
 	}
 	if strings.Contains(rel, "fixtures") {
-		return "证据产物不得引用夹具目录: " + rel
+		return "evidence_invalid", "证据产物不得引用夹具目录: " + rel, nil
 	}
 	if !strings.HasPrefix(rel, ArtifactDir+"/") {
-		return "证据产物必须位于 " + ArtifactDir + "/ 下: " + rel
+		return "evidence_invalid", "证据产物必须位于 " + ArtifactDir + "/ 下: " + rel, nil
 	}
 	if !digestRe.MatchString(wantDigest) {
-		return "证据产物摘要格式非法"
+		return "evidence_invalid", "证据产物摘要格式非法", nil
 	}
 	abs := filepath.Join(rootReal, filepath.FromSlash(rel))
 	real, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "证据产物不存在或不可读: " + rel
+		if os.IsNotExist(err) {
+			return "artifact_missing", "证据产物不存在: " + rel, nil
+		}
+		return "artifact_missing", "证据产物不存在或不可读: " + rel, nil
 	}
 	if !withinReal(rootReal, real) {
-		return "证据产物链接越出工作区: " + rel
+		return "evidence_invalid", "证据产物链接越出工作区: " + rel, nil
 	}
 	st, err := os.Stat(real)
 	if err != nil || !st.Mode().IsRegular() {
-		return "证据产物不是普通文件: " + rel
+		return "evidence_invalid", "证据产物不是普通文件: " + rel, nil
 	}
 	if st.Size() > maxEvidence {
-		return "证据产物超过大小上限"
+		return "evidence_invalid", "证据产物超过大小上限", nil
 	}
 	data, err := os.ReadFile(real)
 	if err != nil {
-		return "读取证据产物失败: " + rel
+		return "evidence_invalid", "读取证据产物失败: " + rel, nil
 	}
 	sum := sha256.Sum256(data)
 	got := "sha256:" + hex.EncodeToString(sum[:])
 	if got != wantDigest {
-		return "证据产物摘要不一致: " + rel
+		return "evidence_invalid", "证据产物摘要不一致: " + rel, nil
 	}
-	return ""
+	return "", "", data
 }
 
 func withinReal(root, target string) bool {
