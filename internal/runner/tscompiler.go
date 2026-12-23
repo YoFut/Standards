@@ -462,6 +462,35 @@ func overlaySemanticFacts(base, sem *factsproto.Facts) *factsproto.Facts {
 	if sem.Context.Target != "" && out.Context.Target == "" {
 		out.Context.Target = sem.Context.Target
 	}
+	if sem.Context.Standard != "" {
+		out.Context.Standard = sem.Context.Standard
+	}
+	if sem.Context.Compiler != "" {
+		out.Context.Compiler = sem.Context.Compiler
+	}
+	if sem.Context.Environment != "" {
+		out.Context.Environment = sem.Context.Environment
+	}
+	if sem.Context.DefinesDigest != "" && out.Context.DefinesDigest == "" {
+		out.Context.DefinesDigest = sem.Context.DefinesDigest
+	}
+	if sem.Context.IncludeDigest != "" && out.Context.IncludeDigest == "" {
+		out.Context.IncludeDigest = sem.Context.IncludeDigest
+	}
+	if sem.Context.ArgumentsDigest != "" && out.Context.ArgumentsDigest == "" {
+		out.Context.ArgumentsDigest = sem.Context.ArgumentsDigest
+	}
+	if sem.Context.SDKDigest != "" && out.Context.SDKDigest == "" {
+		out.Context.SDKDigest = sem.Context.SDKDigest
+	}
+	if len(sem.Context.Ext) > 0 {
+		if out.Context.Ext == nil {
+			out.Context.Ext = map[string]any{}
+		}
+		for k, v := range sem.Context.Ext {
+			out.Context.Ext[k] = v
+		}
+	}
 	// 能力取语义适配器提供的更具体状态；未提供时保留基础状态。
 	pick := func(baseV, semV string) string {
 		if semV == "" || factsproto.NormalizeStatus(semV) == string(factsproto.StatusUnavailable) {

@@ -25,6 +25,18 @@ func enrichNativeFacts(engineName, root string, opt Options, matched []config.Fi
 		facts = buildRustFacts(root, opt, matched, out)
 	case "c.ast":
 		facts = buildCFacts(root, opt, matched, out)
+		if facts != nil && clangSemanticRequired(rules) {
+			sem, ex := runClangASTAdapter(context.Background(), root, opt, matched)
+			out.Executions = append(out.Executions, ex)
+			if sem != nil {
+				facts = overlaySemanticFacts(facts, sem)
+			} else {
+				facts.UnknownEdges = append(facts.UnknownEdges, factsproto.UnknownEdge{
+					Kind: "tool_limit", Site: factsproto.Location{Path: "."},
+					Detail: "Clang AST 语义适配器未产生事实: " + ex.FailureCode + " " + ex.Reason,
+				})
+			}
+		}
 	case "js.ast":
 		facts = buildJSFacts(root, opt, matched, out)
 		if facts != nil && tsSemanticRequired(rules) {
