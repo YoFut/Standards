@@ -116,7 +116,7 @@ func probePathGo(workspaceReal string) (*compat.Candidate, string) {
 	if isWrapperScript(p) {
 		return nil, fmt.Sprintf("system PATH 工具 %s 为脚本包装器，拒绝执行", p)
 	}
-	real, err := filepath.EvalSymlinks(p)
+	real, err := resolveToolPath(p)
 	if err != nil {
 		return nil, "system PATH go 路径无法解析: " + err.Error()
 	}
@@ -724,7 +724,7 @@ func ProbePathTypeScript(workspaceRoot string) (*compat.Candidate, string) {
 	if isWrapperScript(p) {
 		return nil, "system PATH tsc 为脚本包装器，拒绝执行: " + p
 	}
-	real, err := filepath.EvalSymlinks(p)
+	real, err := resolveToolPath(p)
 	if err != nil {
 		return nil, "system PATH tsc 路径无法解析: " + err.Error()
 	}
@@ -746,6 +746,23 @@ func ProbePathTypeScript(workspaceRoot string) (*compat.Candidate, string) {
 		Raw: raw, Version: ver, Verified: true, Approved: true,
 	}
 	return &c, ""
+}
+
+// resolveToolPath 解析 PATH 工具的真实路径。
+// Go 1.23 起 Windows 把目录联接报告为 ModeIrregular，filepath.EvalSymlinks 无法
+// 穿越联接（如 setup-go 的 hostedtoolcache 联接），会返回路径不存在；此时退回
+// 绝对路径，执行与摘要仍由系统正常解析联接。
+func resolveToolPath(p string) (string, error) {
+	real, err := filepath.EvalSymlinks(p)
+	if err == nil {
+		return real, nil
+	}
+	if runtime.GOOS == "windows" {
+		if abs, aerr := filepath.Abs(p); aerr == nil {
+			return abs, nil
+		}
+	}
+	return "", err
 }
 
 func isWrapperScript(p string) bool {
