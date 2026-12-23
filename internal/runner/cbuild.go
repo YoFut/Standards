@@ -81,7 +81,12 @@ func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (
 	}
 	if pio != nil && pio.Primary != nil {
 		env := selectPIOEnvForFile(rel, pio)
-		return planFromPlatformIOEnv(root, pio, env, gccPath)
+		compiler := gccPath
+		ext := strings.ToLower(filepath.Ext(rel))
+		if ext == ".cc" || ext == ".cpp" || ext == ".cxx" {
+			compiler = siblingCompiler(gccPath, "g++")
+		}
+		return planFromPlatformIOEnv(root, pio, env, compiler)
 	}
 
 	ext := strings.ToLower(filepath.Ext(rel))
@@ -114,9 +119,18 @@ func siblingCompiler(gccPath, name string) string {
 		if _, err := os.Stat(cand); err == nil {
 			return cand
 		}
-		cand2 := filepath.Join(dir, name+ext)
-		if _, err := os.Stat(cand2); err == nil {
-			return cand2
+	}
+	if strings.HasSuffix(strings.ToLower(stem), "gcc") {
+		prefix := stem[:len(stem)-3]
+		cand := filepath.Join(dir, prefix+"g++"+ext)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	if filepath.Base(name) == "g++" && strings.HasSuffix(strings.ToLower(stem), "-gcc") {
+		cand := filepath.Join(dir, stem[:len(stem)-4]+"-g++"+ext)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
 		}
 	}
 	if p, err := exec.LookPath(name); err == nil {
@@ -269,6 +283,9 @@ func planFromPlatformIOEnv(root string, pio *PIOInfo, env *PIOEnv, gccPath strin
 	}
 	if gccPath == "" {
 		return cCompilePlan{Tool: tool, SkipReason: "缺少目标编译器 " + tool}, nil
+	}
+	if strings.Contains(strings.ToLower(filepath.Base(gccPath)), "g++") {
+		tool = strings.TrimSuffix(tool, "gcc") + "g++"
 	}
 	args := []string{"-fsyntax-only"}
 	args = append(args, ctx.Args...)

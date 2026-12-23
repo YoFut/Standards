@@ -1150,6 +1150,19 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 	return dirs
 }
 
+// isStandardCHeader 判断是否为应由工具链提供的标准 C 头文件名。
+func isStandardCHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h",
+		"iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h",
+		"stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",
+		"stdnoreturn.h", "string.h", "tgmath.h", "threads.h", "time.h", "uchar.h", "wchar.h",
+		"wctype.h", "alloca.h", "unistd.h", "fcntl.h", "malloc.h", "memory.h", "sys/types.h":
+		return true
+	}
+	return false
+}
+
 var cIncludeDirectiveRe = regexp.MustCompile(`(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]`)
 
 var sdkIncludeDirCacheMu sync.Mutex
@@ -1222,7 +1235,7 @@ func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv
 			return nil
 		})
 	}
-	skip := map[string]bool{".git": true, ".pio": true, ".tools": true, ".venv": true, ".yofut": true, "target": true, "node_modules": true, "build": true, "dist": true}
+	skip := map[string]bool{".git": true, ".pio": true, ".tools": true, ".venv": true, ".yofut": true, "target": true, "node_modules": true, "build": true, "dist": true, ".ds-work": true, ".cache": true, "release": true, "deliverables": true, "python": true, "docs": true}
 	var queue []string
 	_ = filepath.WalkDir(rootAbs, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -1260,6 +1273,9 @@ func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv
 			if target == "" || strings.HasPrefix(target, "/") || strings.Contains(target, "..") {
 				continue
 			}
+			if !strings.Contains(target, "/") && isStandardCHeader(target) {
+				continue
+			}
 			resolved := ""
 			for _, inc := range dirs {
 				cand := filepath.Join(inc, filepath.FromSlash(target))
@@ -1278,7 +1294,16 @@ func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv
 					if !strings.HasSuffix(normLower, suffix) {
 						continue
 					}
+					if strings.Contains(normLower, "/tests/") || strings.Contains(normLower, "/test/") {
+						continue
+					}
 					root := norm[:len(norm)-len(suffix)]
+					if !strings.Contains(target, "/") {
+						baseRoot := strings.ToLower(filepath.Base(root))
+						if baseRoot == "sys" || baseRoot == "bits" || baseRoot == "machine" || baseRoot == "lwip" {
+							continue
+						}
+					}
 					if root != "" && isDir(filepath.FromSlash(root)) {
 						addUnique(filepath.FromSlash(root))
 					}

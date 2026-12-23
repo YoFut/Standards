@@ -4,6 +4,7 @@ package runner
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -124,5 +125,59 @@ func TestPIOBuildSrcFilterSelectsEnvironment(t *testing.T) {
 	}
 	if env := selectPIOEnvForFile("components/a/src/a.cpp", pio); env == nil || env.Name != "revc" {
 		t.Fatalf("组件文件应使用主环境: %+v", env)
+	}
+}
+
+func TestSiblingCompilerCrossGccToGxx(t *testing.T) {
+	dir := t.TempDir()
+	name := "xtensa-esp32s3-elf-gcc"
+	gxxName := "xtensa-esp32s3-elf-g++"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+		gxxName += ".exe"
+	}
+	gcc := filepath.Join(dir, name)
+	gxx := filepath.Join(dir, gxxName)
+	touchFile(t, gcc, "")
+	touchFile(t, gxx, "")
+	got := siblingCompiler(gcc, "g++")
+	if !samePathFold(got, gxx) {
+		t.Fatalf("C++ 应复用同工具链 g++: got=%s want=%s", got, gxx)
+	}
+}
+
+func TestStandardHeadersNotResolvedFromSDKOverrides(t *testing.T) {
+	root := t.TempDir()
+	pkgRoot := t.TempDir()
+	t.Setenv("PLATFORMIO_PACKAGES_DIR", pkgRoot)
+	fw := filepath.Join(pkgRoot, "framework-arduinoespressif32")
+	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")
+	platformInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "newlib", "platform_include")
+	touchFile(t, filepath.Join(platformInc, "errno.h"), "//")
+	touchFile(t, filepath.Join(platformInc, "time.h"), "//")
+	touchFile(t, filepath.Join(platformInc, "sys", "time.h"), "//")
+	touchFile(t, filepath.Join(platformInc, "esp_newlib.h"), "//")
+	// 项目代码只 include 标准名与 esp_newlib；不应把 platform_include/sys 或 lwip 加入 -I。
+	lwipInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "lwip", "lwip", "src", "include", "lwip")
+	touchFile(t, filepath.Join(lwipInc, "errno.h"), "//")
+	touchFile(t, filepath.Join(root, "src", "main.cpp"), "#include <errno.h>\n#include <time.h>\n#include \"esp_newlib.h\"\nint x;\n")
+	env := &PIOEnv{Name: "demo", Framework: []string{"arduino"}, MCU: "esp32s3", MemoryType: "qio_qspi"}
+	ctx := BuildPIOCompileContext(root, &PIOInfo{Root: root}, env)
+	has := func(dir string) bool {
+		for _, d := range ctx.IncludeDirs {
+			if samePathFold(d, dir) {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(platformInc) {
+		t.Fatalf("应通过 esp_newlib.h 加入 platform_include: %v", ctx.IncludeDirs)
+	}
+	if has(filepath.Join(platformInc, "sys")) {
+		t.Fatalf("不应将 platform_include/sys 作为 include 根（会遮蔽 <time.h>）")
+	}
+	if has(lwipInc) {
+		t.Fatalf("不应将 lwip 目录作为 include 根（会遮蔽 <errno.h>）")
 	}
 }
