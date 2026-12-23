@@ -29,6 +29,7 @@ func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
 	touchFile(t, filepath.Join(libSrc, "local.h"), "//")
 	touchFile(t, filepath.Join(depSrc, "dep.h"), "//")
 	touchFile(t, filepath.Join(root, "include", "keep.h"), "//")
+	touchFile(t, filepath.Join(root, "src", "main.cpp"), "#include <soc/soc_caps.h>\n#include <freertos/FreeRTOS.h>\n#include <mbedtls/sha256.h>\n#include <cJSON.h>\n#include \"FreeRTOSConfig.h\"\nint x;\n")
 	// 框架包与 SDK 头。
 	fw := filepath.Join(pkgRoot, "framework-arduinoespressif32")
 	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")

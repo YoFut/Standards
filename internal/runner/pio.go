@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -844,6 +845,8 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 	for _, dir := range fwDirs {
 		ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
 	}
+	// 只按项目实际 include 闭包补充 SDK 组件头目录，避免 Windows 命令行超长。
+	addNeededSDKIncludeDirs(rootAbs, &ctx)
 	lowerFW := map[string]bool{}
 	for _, f := range env.Framework {
 		lowerFW[strings.ToLower(strings.TrimSpace(f))] = true
@@ -1105,44 +1108,7 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 	var dirs []string
 	incRoot := filepath.Join(sdk, "include")
 	if isDir(incRoot) {
-		seen := map[string]bool{}
-		var walk func(dir string, depth int)
-		walk = func(dir string, depth int) {
-			entries, rerr := os.ReadDir(dir)
-			if rerr != nil {
-				return
-			}
-			hasHeader := false
-			for _, e := range entries {
-				if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".h") {
-					hasHeader = true
-					break
-				}
-			}
-			if hasHeader && !seen[dir] {
-				seen[dir] = true
-				dirs = append(dirs, dir)
-				// 嵌套头目录（如 freertos/include/freertos/FreeRTOS.h）需要其 include 根。
-				anc := dir
-				for i := 0; i < 4; i++ {
-					anc = filepath.Dir(anc)
-					if strings.EqualFold(filepath.Base(anc), "include") && !seen[anc] {
-						seen[anc] = true
-						dirs = append(dirs, anc)
-						break
-					}
-				}
-			}
-			if depth >= 5 {
-				return
-			}
-			for _, e := range entries {
-				if e.IsDir() {
-					walk(filepath.Join(dir, e.Name()), depth+1)
-				}
-			}
-		}
-		walk(incRoot, 0)
+		dirs = appendUnique(dirs, incRoot)
 	}
 	mem := strings.ToLower(strings.TrimSpace(env.MemoryType))
 	if mem != "" {
@@ -1173,6 +1139,117 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 	}
 	sort.Strings(dirs)
 	return dirs
+}
+
+var cIncludeDirectiveRe = regexp.MustCompile(`(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]`)
+
+// addNeededSDKIncludeDirs 根据项目源码 include 闭包补充最少的 SDK 组件头目录。
+func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext) {
+	var sdkRoots []string
+	for _, d := range ctx.IncludeDirs {
+		sl := filepath.ToSlash(d)
+		if strings.Contains(sl, "/tools/sdk/") && strings.HasSuffix(sl, "/include") {
+			sdkRoots = append(sdkRoots, d)
+		}
+	}
+	if len(sdkRoots) == 0 {
+		return
+	}
+	byBase := map[string][]string{}
+	for _, r := range sdkRoots {
+		baseLen := len(filepath.Clean(r))
+		_ = filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				rel, _ := filepath.Rel(r, p)
+				if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= 6 {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.EqualFold(filepath.Ext(d.Name()), ".h") {
+				key := strings.ToLower(d.Name())
+				byBase[key] = append(byBase[key], p)
+			}
+			_ = baseLen
+			return nil
+		})
+	}
+	// 初始队列：项目 C/C++ 源码与头文件（跳过构建/缓存目录）。
+	skip := map[string]bool{".git": true, ".pio": true, ".tools": true, ".venv": true, ".yofut": true, "target": true, "node_modules": true, "build": true, "dist": true}
+	var queue []string
+	_ = filepath.WalkDir(rootAbs, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != rootAbs && skip[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh":
+			queue = append(queue, p)
+		}
+		return nil
+	})
+	visited := map[string]bool{}
+	addedRoots := map[string]bool{}
+	enqueued := map[string]bool{}
+	for _, p := range queue {
+		enqueued[p] = true
+	}
+	for head := 0; head < len(queue) && head < 8000; head++ {
+		p := queue[head]
+		if visited[p] {
+			continue
+		}
+		visited[p] = true
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, m := range cIncludeDirectiveRe.FindAllStringSubmatch(string(data), -1) {
+			target := strings.TrimSpace(filepath.ToSlash(m[1]))
+			if target == "" || strings.HasPrefix(target, "/") || strings.Contains(target, "..") {
+				continue
+			}
+			resolved := ""
+			for _, inc := range ctx.IncludeDirs {
+				cand := filepath.Join(inc, filepath.FromSlash(target))
+				if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+					resolved = cand
+					break
+				}
+			}
+			if resolved == "" {
+				baseName := strings.ToLower(filepath.Base(filepath.FromSlash(target)))
+				targetLower := strings.ToLower(target)
+				for _, cand := range byBase[baseName] {
+					norm := filepath.ToSlash(cand)
+					normLower := strings.ToLower(norm)
+					suffix := "/" + targetLower
+					if !strings.HasSuffix(normLower, suffix) {
+						continue
+					}
+					root := norm[:len(norm)-len(suffix)]
+					if root != "" && !addedRoots[root] && isDir(filepath.FromSlash(root)) {
+						addedRoots[root] = true
+						ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, filepath.FromSlash(root))
+					}
+					resolved = cand
+					break
+				}
+			}
+			if resolved != "" && !enqueued[resolved] && len(queue) < 8000 {
+				enqueued[resolved] = true
+				queue = append(queue, resolved)
+			}
+		}
+	}
 }
 
 func findPackageDir(roots []string, match func(base string) bool) string {
