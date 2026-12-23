@@ -1,8 +1,8 @@
-# YoFut Standards 本地候选包说明
+# YoFut Standards 发布包说明
 
-本目录为本地测试候选包说明（当前候选版本 `0.6.2-dev`，打包时通过 `-ldflags` 注入 CLI 版本），不是正式 GitHub Releases 发布物。
+本目录说明 `yofut` 发布归档的内容与使用方式（打包时通过 `-ldflags` 注入 CLI 版本）。正式发布物由仓库 tag `v*` 的发布工作流上传到 GitHub Releases；本地构建产物仅用于验证，不代表正式发布。
 
-## 内容
+## 归档内容
 
 - `yofut.exe`（Windows amd64）或 `yofut`（Linux amd64）：单执行文件完整 CLI，内嵌公共规则、公共预设、合成夹具与兼容目标矩阵；内部解析器与工具适配代码全部随主程序编译，不需要独立适配包。
 - `README.md`：本说明。
@@ -30,4 +30,5 @@
 - `basic` 模式纯内置、零外部进程；`auto` 模式复用本机已批准工具作为可选增强；`native` 模式要求匹配的原生工具可用，不自动下载 SDK 或执行项目脚本。
 - `starter-go` 报告不具发布资格；发布资格须由完整预设与强制证据满足。
 - 本地规则通过 `.yofut.toml` 的 `[policy] directories` 显式启用，不会自动扫描相邻仓库。
-- 本候选包仅用于本地验证，正式发布须由获批的 GitHub Releases 流程另行完成。
+- 发布归档同时提供 `SHA256SUMS`；请先校验摘要再解压。
+- 安装脚本（`install.sh` / `install.ps1`）随 Release 一并发布，使用说明见 `docs/installation.md`。
