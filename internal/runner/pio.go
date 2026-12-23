@@ -1133,7 +1133,7 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 					}
 				}
 			}
-			if depth >= 3 {
+			if depth >= 5 {
 				return
 			}
 			for _, e := range entries {

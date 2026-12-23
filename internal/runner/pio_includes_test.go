@@ -36,9 +36,15 @@ func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
 	freertos := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "freertos", "include")
 	cjson := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "json", "cJSON")
 	sdkconfig := filepath.Join(fw, "tools", "sdk", "esp32s3", "qio_qspi", "include")
+	socInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "soc", "esp32s3", "include")
+	mbedInc := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "mbedtls", "mbedtls", "include")
+	freertosConfig := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "freertos", "include", "esp_additions", "freertos")
 	touchFile(t, filepath.Join(freertos, "freertos", "FreeRTOS.h"), "//")
 	touchFile(t, filepath.Join(cjson, "cJSON.h"), "//")
 	touchFile(t, filepath.Join(sdkconfig, "sdkconfig.h"), "//")
+	touchFile(t, filepath.Join(socInc, "soc", "soc_caps.h"), "//")
+	touchFile(t, filepath.Join(mbedInc, "mbedtls", "sha256.h"), "//")
+	touchFile(t, filepath.Join(freertosConfig, "FreeRTOSConfig.h"), "//")
 
 	env := &PIOEnv{
 		Name: "demo", Framework: []string{"arduino"}, MCU: "esp32s3", Variant: "esp32s3",
@@ -56,7 +62,7 @@ func TestPIOCompileContextIncludesComponentsLibdepsAndSDK(t *testing.T) {
 		}
 		return false
 	}
-	for _, want := range []string{filepath.Join(root, "include"), compInc, libSrc, depSrc, freertos, cjson, sdkconfig} {
+	for _, want := range []string{filepath.Join(root, "include"), compInc, libSrc, depSrc, freertos, cjson, sdkconfig, socInc, mbedInc, freertosConfig} {
 		if !has(want) {
 			t.Fatalf("include 目录缺失 %s\n全部: %v", want, ctx.IncludeDirs)
 		}
