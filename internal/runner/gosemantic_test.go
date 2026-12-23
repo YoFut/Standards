@@ -290,3 +290,26 @@ func Dispatch(n Notifier) { n.Notify() }
 		t.Fatalf("源码变化后事实摘要必须变化（不得跨快照缓存）")
 	}
 }
+
+// 目录内全部文件被构建标签排除时应记为覆盖缺口，而不是包加载故障。
+func TestGoBuildConstraintsExcludedDirIsCoverageGap(t *testing.T) {
+	goExe, goVer := goTestTool(t)
+	root := writeGoSemanticFixture(t, map[string]string{
+		"go.mod":               "module example.com/app\n\ngo " + runtimeGoSeries() + "\n",
+		"app.go":               "package app\n\nfunc A() {}\n",
+		"cmd/tagsonly/main.go": "//go:build yofut_never_enabled\n\npackage main\n\nfunc main() {}\n",
+	})
+	files, err := config.MatchFiles(root, []string{"**/*.go"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, failures, f := analyzeGoAt(context.Background(), root, files, nil, goToolIdentity{
+		Path: goExe, Version: goVer, Digest: "builtin:go-test", Source: "test",
+	}, Options{})
+	if len(failures) != 0 {
+		t.Fatalf("构建标签排除目录不应产生包加载故障: %+v", failures)
+	}
+	if f == nil || f.Coverage.UnknownFiles != 1 {
+		t.Fatalf("应记录未分析文件覆盖缺口: %+v", f)
+	}
+}

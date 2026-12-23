@@ -108,6 +108,10 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 				if i >= 8 {
 					break
 				}
+				// 目录内 Go 文件均被构建标签排除属于覆盖缺口，不是包加载故障。
+				if strings.Contains(e.Msg, "build constraints exclude all Go files") {
+					continue
+				}
 				kind := "package"
 				if e.Kind == packages.TypeError || e.Kind == packages.ParseError {
 					kind = "compile"
