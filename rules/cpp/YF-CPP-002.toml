@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-CPP-002"
+title = "非适配层的 reinterpret_cast、C 风格指针转换、拥有资源的裸指针"
+languages = ["cpp"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "c.ast"
+check = "cpp.unchecked-cast"
+reason = "非适配层的强制转换与裸资源指针会隐藏对齐与所有权错误"
+positive = "fixtures/YF-CPP-002/hit"
+negative = "fixtures/YF-CPP-002/pass"
+remedy = "Clang-Tidy，集中底层转换并明确所有权"
+boundary = "适配层外的转换与所有权需集中管理；按真实符号区分同名方法、注释与字符串"

@@ -1,0 +1,17 @@
+schema = 1
+id = "YF-GO-009"
+title = "服务代码不直接打印"
+languages = ["go"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.direct-print"
+reason = "直接打印绕过统一日志处理"
+remedy = "改用项目批准的结构化日志"
+boundary = "命令行输出与服务分开；测试文件与启动入口 main 按作用域排除；按 go/types 解析实际函数，覆盖导入别名、点导入、局部同名与函数变量直接别名"
+positive = "fixtures/YF-GO-009/hit"
+negative = "fixtures/YF-GO-009/pass"
+
+[params]
+symbols = ["fmt.Print", "fmt.Printf", "fmt.Println"]

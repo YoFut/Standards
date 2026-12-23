@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-GO-002"
+title = "丢弃序列化、写入、提交、消息发送等错误，含赋给空标识符"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.errcheck"
+reason = "丢弃序列化、写入、提交或消息发送错误会静默产生数据不一致"
+positive = "fixtures/YF-GO-002/hit"
+negative = "fixtures/YF-GO-002/pass"
+remedy = "errcheck 检查空白赋值，GORM 单独识别 .Error。显式处理或有理由的清理例外"
+boundary = "显式处理或有理由的清理例外；GORM 的 .Error 单独识别"

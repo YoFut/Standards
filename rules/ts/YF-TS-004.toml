@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-TS-004"
+title = "对可选字段混用缺失与显式 undefined，破坏契约"
+languages = ["typescript"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "ts.exact-optional"
+reason = "缺失与显式 undefined 混用会破坏可选字段契约与序列化结果"
+positive = "fixtures/YF-TS-004/hit"
+negative = "fixtures/YF-TS-004/pass"
+remedy = "exactOptionalPropertyTypes，迁移时独立基线，禁止静默改为 null"
+boundary = "迁移时使用独立基线，禁止静默改为 null"

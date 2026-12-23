@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-006"
+title = "Save 全字段覆盖、无已知上限 Find"
+languages = ["go"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.unbounded-query"
+reason = "Save 全字段覆盖与无界查询可能覆盖并发更新并耗尽内存"
+positive = "fixtures/YF-DB-006/hit"
+negative = "fixtures/YF-DB-006/pass"
+remedy = "显式字段和有界分页。小型字典需证明约束"
+boundary = "小型字典需证明约束；无界查询不得以静态数量推断安全"

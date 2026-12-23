@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-005"
+title = "指定版本或归属条件更新忽略 RowsAffected 或 .Error"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.rows-affected"
+reason = "忽略 RowsAffected 或写入错误会掩盖零行冲突与数据异常"
+positive = "fixtures/YF-DB-005/hit"
+negative = "fixtures/YF-DB-005/pass"
+remedy = "处理零行冲突、异常多行与写入错误"
+boundary = "必须处理零行冲突、异常多行与写入错误"

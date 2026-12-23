@@ -1,0 +1,38 @@
+schema = 1
+id = "YF-GO-001"
+title = "请求或领域函数直接 panic、os.Exit、log.Fatal、Zap Fatal/Panic"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.fatal-exit"
+reason = "请求或领域函数直接终止进程或触发崩溃，绕过统一错误返回与恢复边界"
+remedy = "返回 error；启动入口和统一恢复边界分别登记"
+boundary = "启动入口 main 与测试文件按作用域排除；main 包内普通业务函数不豁免；按 go/types 解析实际函数与方法，覆盖导入别名、点导入、局部同名与函数变量直接别名"
+positive = "fixtures/YF-GO-001/hit"
+negative = "fixtures/YF-GO-001/pass"
+
+[params]
+symbols = [
+  "builtin:panic",
+  "os.Exit",
+  "log.Fatal",
+  "log.Fatalf",
+  "log.Fatalln",
+  "log.Panic",
+  "log.Panicf",
+  "log.Panicln",
+  "go.uber.org/zap.(*Logger).Fatal",
+  "go.uber.org/zap.(*Logger).Fatalf",
+  "go.uber.org/zap.(*Logger).Fatalln",
+  "go.uber.org/zap.(*Logger).Panic",
+  "go.uber.org/zap.(*Logger).Panicf",
+  "go.uber.org/zap.(*Logger).Panicln",
+  "go.uber.org/zap.(*SugaredLogger).Fatal",
+  "go.uber.org/zap.(*SugaredLogger).Fatalf",
+  "go.uber.org/zap.(*SugaredLogger).Fatalw",
+  "go.uber.org/zap.(*SugaredLogger).Panic",
+  "go.uber.org/zap.(*SugaredLogger).Panicf",
+  "go.uber.org/zap.(*SugaredLogger).Panicw",
+]

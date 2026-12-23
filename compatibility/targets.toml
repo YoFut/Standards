@@ -1,0 +1,46 @@
+# M6 输入数据。系列是筛选策略，样本是测试目标，不代表已通过。
+schema = 1
+reviewed = "2026-12-22"
+strategy = "range"
+channel = "stable"
+platforms = ["windows/amd64", "linux/amd64"]
+
+[tools.go]
+series = ["1.22", "1.23", "1.24", "1.25", "1.26", "1.27"]
+samples = ["1.22.2", "1.26.8", "1.26.9", "1.27.4", "1.27.5"]
+capabilities = ["module-load", "stdlib-types", "alias-resolution"]
+
+[tools.typescript]
+series = ["5.x", "6.x", "7.x"]
+samples = ["5.9", "6.0", "7.0.2", "7.1"]
+capabilities = ["project-config", "no-emit", "diagnostics"]
+
+[tools.node]
+series = ["18.x", "20.x", "22.x", "24.x", "26.x"]
+samples = ["22.x", "24.x", "26.x"]
+capabilities = ["version", "esm"]
+
+[tools.react]
+series = ["17.x", "18.x", "19.x"]
+samples = ["17.x", "18.x", "19.3"]
+capabilities = ["jsx", "tsx", "hooks"]
+
+[tools.vue]
+series = ["2.7", "3.x"]
+samples = ["2.7", "3.4", "3.5"]
+capabilities = ["sfc", "template", "script"]
+
+[tools.rust]
+series = ["1.75", "1.80", "1.85", "1.90", "1.95", "1.100"]
+samples = ["1.75", "1.85", "1.90", "1.100.1"]
+capabilities = ["cargo-metadata", "clippy-json", "target"]
+
+[tools.gcc]
+series = ["8.x", "10.x", "11.x", "12.x", "13.x", "14.x", "15.x", "16.x"]
+samples = ["8.x", "12.x", "14.x", "16.2"]
+capabilities = ["syntax-only", "diagnostics", "target"]
+
+[tools.clang]
+series = ["14.x", "15.x", "16.x", "17.x", "18.x", "19.x", "20.x", "21.x", "22.x", "23.x"]
+samples = ["14.x", "16.x", "20.x", "23.1"]
+capabilities = ["syntax-only", "diagnostics", "target"]

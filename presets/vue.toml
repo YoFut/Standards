@@ -1,0 +1,9 @@
+schema = 1
+name = "vue"
+extends = ["typescript"]
+rules = [
+  "YF-VUE-001",
+  "YF-VUE-002",
+  "YF-VUE-003",
+]
+release = true

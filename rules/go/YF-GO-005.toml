@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-GO-005"
+title = "输入无已知上限即 ReadAll、循环直接启动 goroutine、用 Sleep 等待业务完成"
+languages = ["go"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.unbounded-input"
+reason = "输入无上限的读取、无界 goroutine 与 Sleep 等待会导致资源不可控"
+positive = "fixtures/YF-GO-005/hit"
+negative = "fixtures/YF-GO-005/pass"
+remedy = "识别限流与有界读取包装器，压测并验证退出"
+boundary = "需识别限流与有界读取包装器，避免误报已受控路径"

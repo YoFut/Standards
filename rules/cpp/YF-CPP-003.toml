@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-CPP-003"
+title = "直接复制或清零非平凡 C++ 对象"
+languages = ["cpp"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "c.ast"
+check = "cpp.nontrivial-memop"
+reason = "对非平凡 C++ 对象使用 memcpy 或 memset 会导致未定义行为"
+positive = "fixtures/YF-CPP-003/hit"
+negative = "fixtures/YF-CPP-003/pass"
+remedy = "AST 检查 memcpy、memset 的目标类型，改用合法构造或赋值"
+boundary = "需按真实目标类型区分同名方法、注释与原地构造；无法解析时报告覆盖缺口"

@@ -1,0 +1,6 @@
+schema = 1
+name = "embedded-esp32"
+extends = ["c", "cpp", "rust"]
+rules = [
+]
+release = true

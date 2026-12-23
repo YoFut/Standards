@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-WEB-003"
+title = "订阅、定时器、事件监听器或连接未发现清理路径"
+languages = ["typescript", "javascript"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "web.resource-cleanup"
+reason = "未清理订阅、定时器、监听器或连接会在卸载后持续占用资源"
+positive = "fixtures/YF-WEB-003/hit"
+negative = "fixtures/YF-WEB-003/pass"
+remedy = "框架生命周期检查，加挂载卸载及请求竞态测试"
+boundary = "需挂载卸载及请求竞态测试，静态发现清理路径不等于运行验证"

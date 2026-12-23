@@ -1,0 +1,17 @@
+schema = 1
+id = "YF-RS-008"
+title = "大数组或大型栈帧"
+languages = ["rust"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "rust.diag"
+check = "rust.large-stack"
+reason = "大数组或大型栈帧会超出目标任务栈预算"
+positive = "fixtures/YF-RS-008/hit"
+negative = "fixtures/YF-RS-008/pass"
+remedy = "Clippy 与目标栈预算，优先调用方提供空间"
+boundary = "按目标栈预算判定，优先调用方提供空间"
+
+[params]
+stack_array_threshold = 4096

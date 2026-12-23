@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-C-006"
+title = "冻结协议直接写原生对象内存、位域或宽度依赖平台的整数"
+languages = ["c"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "c.ast"
+check = "c.frozen-protocol-wire"
+reason = "原生对象内存、位域与平台相关宽度会破坏冻结协议的端序与布局"
+positive = "fixtures/YF-C-006/hit"
+negative = "fixtures/YF-C-006/pass"
+remedy = "指定序列化函数检查与字节向量，采用明确宽度与端序。内存长度可用 size_t"
+boundary = "内存长度可用 size_t；采用明确宽度与端序，并以字节向量验证"

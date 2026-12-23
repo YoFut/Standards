@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-VUE-003"
+title = "无边界深度 watch 或卸载未清理副作用"
+languages = ["typescript", "javascript"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "vue.watch-cleanup"
+reason = "无边界深度 watch 与未清理副作用会持续占用资源"
+positive = "fixtures/YF-VUE-003/hit"
+negative = "fixtures/YF-VUE-003/pass"
+remedy = "缩小观察对象并清理"
+boundary = "缩小观察对象并显式清理"

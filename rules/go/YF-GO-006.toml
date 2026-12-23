@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-GO-006"
+title = "复制已使用的锁或误用同步对象"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.sync-copy"
+reason = "复制已使用的锁或同步对象会破坏互斥语义并引发数据竞争"
+positive = "fixtures/YF-GO-006/hit"
+negative = "fixtures/YF-GO-006/pass"
+remedy = "go vet、staticcheck。race 另行执行并记录覆盖范围"
+boundary = "race 检查另行执行并记录覆盖范围，不能由静态检查替代"

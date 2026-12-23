@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-007"
+title = "Gin 直接绑定持久化实体后写库"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.gin-bind-entity"
+reason = "直接绑定持久化实体允许外部修改角色、归属等不可变字段"
+positive = "fixtures/YF-DB-007/hit"
+negative = "fixtures/YF-DB-007/pass"
+remedy = "仅绑定请求 DTO，显式映射可变字段，负例尝试修改角色与设备归属"
+boundary = "仅绑定请求 DTO 并显式映射可变字段；需负例尝试越权字段"

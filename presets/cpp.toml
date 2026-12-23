@@ -1,0 +1,9 @@
+schema = 1
+name = "cpp"
+extends = ["c"]
+rules = [
+  "YF-CPP-001",
+  "YF-CPP-002",
+  "YF-CPP-003",
+]
+release = true

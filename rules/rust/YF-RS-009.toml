@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-RS-009"
+title = "忽略 must_use 结果或启用 static mut 引用"
+languages = ["rust"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "rust.diag"
+check = "rust.must-use-static-mut"
+reason = "忽略 must_use 结果或使用 static mut 引用会造成静默错误与并发风险"
+positive = "fixtures/YF-RS-009/hit"
+negative = "fixtures/YF-RS-009/pass"
+remedy = "rustc unused_must_use、static_mut_refs，显式处理错误与共享访问"
+boundary = "显式处理错误与共享访问；以 rustc 诊断为准"

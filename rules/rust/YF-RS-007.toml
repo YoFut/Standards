@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-RS-007"
+title = "算术溢出风险、截断或符号丢失"
+languages = ["rust"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "rust.diag"
+check = "rust.arithmetic"
+reason = "未显式处理的算术溢出、截断或符号丢失会产生错误结果"
+positive = "fixtures/YF-RS-007/hit"
+negative = "fixtures/YF-RS-007/pass"
+remedy = "Clippy arithmetic_side_effects、cast_possible_truncation、cast_sign_loss。剂量使用 checked，计时回绕明确 wrapping"
+boundary = "剂量使用 checked，计时回绕明确 wrapping；W 级单独映射"

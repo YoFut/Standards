@@ -1,0 +1,17 @@
+schema = 1
+id = "YF-TS-003"
+title = "非空断言或可疑索引"
+languages = ["typescript"]
+severity = "warn"
+status = "partial"
+scope = "production"
+engine = "js.ast"
+check = "ts.nonnull-index"
+reason = "非空断言与可疑索引在迁移期容易掩盖空值与越界风险"
+positive = "fixtures/YF-TS-003/hit"
+negative = "fixtures/YF-TS-003/pass"
+uncovered = [
+  "未调用 tsc 检查 noUncheckedIndexedAccess 的正式编译错误（本机未安装 tsc）",
+]
+remedy = "lint 与 noUncheckedIndexedAccess 迁移报告。正式 tsconfig 开启后的编译错误仍阻断"
+boundary = "迁移报告与正式 tsc 分离；正式配置开启后的编译错误仍阻断"

@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-002"
+title = "普通业务启用 AllowGlobalUpdate、Unscoped、SkipHooks 或启动隐式迁移"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.global-options"
+reason = "普通业务启用全局更新、跳过钩子或隐式迁移会扩大写入范围并绕过约束"
+positive = "fixtures/YF-DB-002/hit"
+negative = "fixtures/YF-DB-002/pass"
+remedy = "按 GORM 类型匹配，独立迁移及维护工具隔离"
+boundary = "按 GORM 类型匹配；独立迁移与维护工具隔离"

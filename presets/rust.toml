@@ -1,0 +1,15 @@
+schema = 1
+name = "rust"
+extends = ["base"]
+rules = [
+  "YF-RS-001",
+  "YF-RS-002",
+  "YF-RS-003",
+  "YF-RS-004",
+  "YF-RS-005",
+  "YF-RS-006",
+  "YF-RS-007",
+  "YF-RS-008",
+  "YF-RS-009",
+]
+release = true

@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 完整检查（发布前置，禁止快速模式）
+        run: go test ./...
+      - name: 静态检查
+        run: go vet ./...
+      - name: 构建 CLI
+        run: go build -o yofut ./cmd/yofut
+      - name: 规则参考页校验
+        run: ./yofut docs check
+
+  package:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 生成本地候选包并校验摘要
+        run: go run ./cmd/yofut-package -root . -out dist -version 0.1.0-dev
+      - name: 上传候选产物（仅在完整检查通过后）
+        uses: actions/upload-artifact@v4
+        with:
+          name: yofut-local-candidate
+          path: dist/

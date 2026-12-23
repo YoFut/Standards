@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-JS-003"
+title = "console 输出或 alert 调试"
+languages = ["javascript"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "js.console"
+reason = "console 输出与 alert 调试会泄漏信息并干扰用户"
+positive = "fixtures/YF-JS-003/hit"
+negative = "fixtures/YF-JS-003/pass"
+remedy = "统一日志或提示，敏感输出按 YF-BASE-005 阻断"
+boundary = "敏感输出按 YF-BASE-005 阻断，不由本规则放行"

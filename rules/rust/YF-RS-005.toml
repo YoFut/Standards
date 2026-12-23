@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-RS-005"
+title = "不兼容 FFI 类型或默认布局对象直接过边界"
+languages = ["rust"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "rust.diag"
+check = "rust.ffi-types"
+reason = "不兼容 FFI 类型或默认布局对象直接跨边界会因布局不一致损坏数据"
+positive = "fixtures/YF-RS-005/hit"
+negative = "fixtures/YF-RS-005/pass"
+remedy = "improper_ctypes、improper_ctypes_definitions 加项目白名单和 ABI 测试"
+boundary = "项目白名单与 ABI 测试；覆盖大小、偏移、对齐、空指针、容量不足及输出初始化"

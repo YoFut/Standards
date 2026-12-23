@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-GO-008"
+title = "业务直接使用 unsafe 或拼接外部输入交给 shell"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "go.unsafe-shell"
+reason = "业务直接使用 unsafe 或把外部输入拼接给 shell 会破坏内存与命令安全"
+positive = "fixtures/YF-GO-008/hit"
+negative = "fixtures/YF-GO-008/pass"
+remedy = "go/analysis 检查调用目标与危险参数，使用显式参数及批准适配器"
+boundary = "检查调用目标与危险参数；显式参数与批准适配器不命中"

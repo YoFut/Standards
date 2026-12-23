@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-004"
+title = "事务内等待 HTTP、MQTT 或设备回执"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.tx-network-wait"
+reason = "事务内等待网络或设备回执会长时间占用连接并阻塞提交"
+positive = "fixtures/YF-DB-004/hit"
+negative = "fixtures/YF-DB-004/pass"
+remedy = "检查已知调用和包装器，拆出事务外任务并验证重复提交"
+boundary = "检查已知调用和包装器，拆出事务外任务并验证重复提交"

@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-DB-003"
+title = "Transaction 回调中用外部 DB 执行本应属于事务的写入"
+languages = ["go"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "go.types"
+check = "db.tx-external-write"
+reason = "事务回调中使用外部 DB 会脱离事务边界并破坏原子性"
+positive = "fixtures/YF-DB-003/hit"
+negative = "fixtures/YF-DB-003/pass"
+remedy = "识别回调参数及其别名，配套回滚测试"
+boundary = "识别回调参数及其别名；需配套回滚测试证明"

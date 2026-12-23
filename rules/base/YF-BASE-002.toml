@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-BASE-002"
+title = "新增无规则编号或无理由的全局禁用指令"
+languages = ["any"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "base.policy"
+check = "base.suppression"
+reason = "无编号或无理由的全局禁用指令会掩盖真实违规且无法审计"
+positive = "fixtures/YF-BASE-002/hit"
+negative = "fixtures/YF-BASE-002/pass"
+remedy = "检查编译参数和源码注释，改为精确例外"
+boundary = "例外必须精确到规则、文件、符号和指纹，拒绝通配与空理由"

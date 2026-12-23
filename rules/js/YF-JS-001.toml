@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-JS-001"
+title = "eval、动态 Function、字符串计时器"
+languages = ["javascript"]
+severity = "forbid"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "js.dynamic-code"
+reason = "动态执行字符串会绕过静态分析并引入代码注入"
+positive = "fixtures/YF-JS-001/hit"
+negative = "fixtures/YF-JS-001/pass"
+remedy = "AST，替换为静态函数映射"
+boundary = "按 AST 识别调用与构造形式，替换为静态函数映射"

@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  quality:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 单元与验收测试
+        run: go test ./...
+      - name: 静态检查
+        run: go vet ./...
+      - name: 构建 CLI
+        run: go build -o yofut ./cmd/yofut
+      - name: 校验规则参考页无漂移
+        shell: bash
+        run: |
+          if [ -f yofut.exe ]; then ./yofut.exe docs check; else ./yofut docs check; fi
+      - name: 输出版本
+        shell: bash
+        run: |
+          if [ -f yofut.exe ]; then ./yofut.exe version; else ./yofut version; fi

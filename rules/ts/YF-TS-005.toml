@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-TS-005"
+title = "JSON.parse、响应 JSON 直接断言成领域对象且未经验证使用"
+languages = ["typescript"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "ts.untrusted-json"
+reason = "未经校验的 JSON 断言会把外部数据当作领域对象使用"
+positive = "fixtures/YF-TS-005/hit"
+negative = "fixtures/YF-TS-005/pass"
+remedy = "识别可信解析入口，unknown 后用守卫，测试非法对象"
+boundary = "识别可信解析入口，unknown 后用守卫并测试非法对象"

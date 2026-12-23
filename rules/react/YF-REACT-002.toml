@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-REACT-002"
+title = "未批准 dangerouslySetInnerHTML、直接修改 props/state"
+languages = ["typescript", "javascript"]
+severity = "error"
+status = "implemented"
+scope = "production"
+engine = "js.ast"
+check = "react.html-and-mutation"
+reason = "未批准的原始 HTML 与直接修改 props/state 会引入注入并破坏不可变更新"
+positive = "fixtures/YF-REACT-002/hit"
+negative = "fixtures/YF-REACT-002/pass"
+remedy = "React lint 和 AST，文本渲染与不可变更新"
+boundary = "文本渲染与不可变更新；富文本入口需批准"

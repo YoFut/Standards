@@ -1,0 +1,12 @@
+# 构建产物与本地临时目录
+/yofut
+/yofut.exe
+*.test
+.tmp_*/
+# 公共工具仓库不得收录本地消费项目的规则及运行报告
+/.yofut/
+/.yofut.toml
+/.yofut.lock
+/.yofut.baseline.json
+/.yofut.exceptions.toml
+/profiles/

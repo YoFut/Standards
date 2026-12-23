@@ -1,0 +1,14 @@
+schema = 1
+id = "YF-C-005"
+title = "窄化、符号改变、隐式双精度提升"
+languages = ["c"]
+severity = "warn"
+status = "implemented"
+scope = "production"
+engine = "c.ast"
+check = "c.conversion"
+reason = "隐式窄化、符号改变与双精度提升会引入范围与精度缺陷"
+positive = "fixtures/YF-C-005/hit"
+negative = "fixtures/YF-C-005/pass"
+remedy = "GCC -Wconversion -Wsign-conversion -Wdouble-promotion，先验证范围"
+boundary = "先验证范围；W 级诊断单独映射，不被 -D warnings 意外升级"
