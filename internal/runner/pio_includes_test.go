@@ -3,6 +3,7 @@ package runner
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -179,5 +180,54 @@ func TestStandardHeadersNotResolvedFromSDKOverrides(t *testing.T) {
 	}
 	if has(lwipInc) {
 		t.Fatalf("不应将 lwip 目录作为 include 根（会遮蔽 <errno.h>）")
+	}
+}
+
+func TestArduinoSDKHeadersPrecedeLibraryWrappers(t *testing.T) {
+	root := t.TempDir()
+	pkgRoot := t.TempDir()
+	t.Setenv("PLATFORMIO_PACKAGES_DIR", pkgRoot)
+	fw := filepath.Join(pkgRoot, "framework-arduinoespressif32")
+	sdkCrt := filepath.Join(fw, "tools", "sdk", "esp32s3", "include", "mbedtls", "esp_crt_bundle", "include")
+	libSrc := filepath.Join(fw, "libraries", "WiFiClientSecure", "src")
+	touchFile(t, filepath.Join(fw, "tools", "sdk", "versions.txt"), "esp-idf: v4.4.7 38eeba213a\n")
+	touchFile(t, filepath.Join(fw, "cores", "esp32", "Arduino.h"), "//")
+	touchFile(t, filepath.Join(sdkCrt, "esp_crt_bundle.h"),
+		"#ifndef _ESP_CRT_BUNDLE_H_\n#define _ESP_CRT_BUNDLE_H_\nint esp_crt_bundle_attach(void *conf);\n#endif\n")
+	touchFile(t, filepath.Join(libSrc, "esp_crt_bundle.h"),
+		"#ifndef _ESP_CRT_BUNDLE_H_\n#define _ESP_CRT_BUNDLE_H_\nint arduino_esp_crt_bundle_attach(void *conf);\n#endif\n")
+	touchFile(t, filepath.Join(root, "src", "main.cpp"),
+		"#include <esp_crt_bundle.h>\nint probe() { return esp_crt_bundle_attach(nullptr); }\n")
+	env := &PIOEnv{Name: "demo", Framework: []string{"arduino"}, MCU: "esp32s3", Variant: "esp32s3", MemoryType: "qio_qspi"}
+	ctx := BuildPIOCompileContext(root, &PIOInfo{Root: root}, env)
+	idxSDK, idxLib := -1, -1
+	for i, dir := range ctx.IncludeDirs {
+		if samePathFold(dir, sdkCrt) {
+			idxSDK = i
+		}
+		if samePathFold(dir, libSrc) {
+			idxLib = i
+		}
+	}
+	if idxSDK < 0 || idxLib < 0 {
+		t.Fatalf("缺少 SDK 或库 include 目录: %v", ctx.IncludeDirs)
+	}
+	if idxSDK > idxLib {
+		t.Fatalf("SDK 头目录必须排在 Arduino libraries 之前: sdk=%d lib=%d\n%v", idxSDK, idxLib, ctx.IncludeDirs)
+	}
+	runHostCppSyntaxCheck(t, ctx.Args, filepath.Join(root, "src", "main.cpp"))
+}
+
+func runHostCppSyntaxCheck(t *testing.T, args []string, source string) {
+	t.Helper()
+	compiler, err := exec.LookPath("g++")
+	if err != nil {
+		t.Skip("本机没有 g++，跳过原生语法检查")
+	}
+	full := append([]string{"-fsyntax-only"}, args...)
+	full = append(full, source)
+	out, err := exec.Command(compiler, full...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("原生语法检查失败: %v\n%s", err, out)
 	}
 }

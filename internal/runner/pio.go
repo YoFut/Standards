@@ -1045,25 +1045,41 @@ func resolveFrameworkDirs(pkgRoots []string, env *PIOEnv) ([]string, string) {
 			}
 		}
 	}
-	sort.Strings(dirs)
 	return dirs, ""
 }
 
 func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
-	var dirs []string
+	var sdkDirs, coreDirs, variantDirs, libraryDirs []string
+	mcuNorm := strings.ToLower(strings.TrimSpace(env.MCU))
+	mcuNorm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcuNorm)
+	// 与 PlatformIO 框架声明一致：SDK 头优先于 Arduino core/libraries，
+	// 避免 WiFiClientSecure 等适配头遮蔽 ESP-IDF 的同名头。
+	if mcuNorm != "" {
+		if cand := filepath.Join(pkg, "tools", "sdk", mcuNorm, "include"); isDir(cand) {
+			sdkDirs = appendUnique(sdkDirs, cand)
+		}
+	} else if cand := filepath.Join(pkg, "tools", "sdk", "esp32", "include"); isDir(cand) {
+		sdkDirs = appendUnique(sdkDirs, cand)
+	}
+	if cand := filepath.Join(pkg, "tools", "sdk", "include"); isDir(cand) {
+		sdkDirs = appendUnique(sdkDirs, cand)
+	}
+	for _, d := range collectArduinoSDKIncludeDirs(pkg, env) {
+		sdkDirs = appendUnique(sdkDirs, d)
+	}
 	cores := filepath.Join(pkg, "cores")
 	if isDir(filepath.Join(cores, "esp32")) {
-		dirs = append(dirs, filepath.Join(cores, "esp32"))
+		coreDirs = appendUnique(coreDirs, filepath.Join(cores, "esp32"))
 	} else if entries, err := os.ReadDir(cores); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				dirs = append(dirs, filepath.Join(cores, e.Name()))
+				coreDirs = appendUnique(coreDirs, filepath.Join(cores, e.Name()))
 			}
 		}
 	}
 	if env.Variant != "" {
 		if d := filepath.Join(pkg, "variants", env.Variant); isDir(d) {
-			dirs = append(dirs, d)
+			variantDirs = appendUnique(variantDirs, d)
 		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(pkg, "libraries")); err == nil {
@@ -1074,28 +1090,19 @@ func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
 			}
 			base := filepath.Join(pkg, "libraries", e.Name())
 			if isDir(base) {
-				dirs = append(dirs, base)
+				libraryDirs = appendUnique(libraryDirs, base)
 				count++
 			}
 			if src := filepath.Join(base, "src"); isDir(src) {
-				dirs = append(dirs, src)
+				libraryDirs = appendUnique(libraryDirs, src)
 			}
 		}
 	}
-	mcuNorm := strings.ToLower(strings.TrimSpace(env.MCU))
-	mcuNorm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcuNorm)
-	if mcuNorm != "" {
-		if cand := filepath.Join(pkg, "tools", "sdk", mcuNorm, "include"); isDir(cand) {
-			dirs = appendUnique(dirs, cand)
+	var dirs []string
+	for _, group := range [][]string{sdkDirs, coreDirs, variantDirs, libraryDirs} {
+		for _, d := range group {
+			dirs = appendUnique(dirs, d)
 		}
-	} else if cand := filepath.Join(pkg, "tools", "sdk", "esp32", "include"); isDir(cand) {
-		dirs = appendUnique(dirs, cand)
-	}
-	if cand := filepath.Join(pkg, "tools", "sdk", "include"); isDir(cand) {
-		dirs = appendUnique(dirs, cand)
-	}
-	for _, d := range collectArduinoSDKIncludeDirs(pkg, env) {
-		dirs = appendUnique(dirs, d)
 	}
 	return dirs
 }
@@ -1118,6 +1125,14 @@ func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
 	incRoot := filepath.Join(sdk, "include")
 	if isDir(incRoot) {
 		dirs = appendUnique(dirs, incRoot)
+	}
+	// 框架构建脚本固定提供 mbedTLS 证书束头目录，显式加入 SDK 组保证可见。
+	for _, rel := range []string{
+		filepath.Join("mbedtls", "esp_crt_bundle", "include"),
+	} {
+		if d := filepath.Join(incRoot, rel); isDir(d) {
+			dirs = appendUnique(dirs, d)
+		}
 	}
 	mem := strings.ToLower(strings.TrimSpace(env.MemoryType))
 	if mem != "" {
@@ -1175,9 +1190,7 @@ func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv
 	sdkIncludeDirCacheMu.Lock()
 	if extras, ok := sdkIncludeDirCache[key]; ok {
 		sdkIncludeDirCacheMu.Unlock()
-		for _, d := range extras {
-			ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
-		}
+		ctx.IncludeDirs = insertSDKIncludeDirs(ctx.IncludeDirs, extras)
 		return
 	}
 	sdkIncludeDirCacheMu.Unlock()
@@ -1329,9 +1342,46 @@ func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv
 	}
 	sdkIncludeDirCache[key] = append([]string{}, extras...)
 	sdkIncludeDirCacheMu.Unlock()
-	for _, d := range extras {
-		ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
+	ctx.IncludeDirs = insertSDKIncludeDirs(ctx.IncludeDirs, extras)
+}
+
+func isPIOFrameworkSDKDir(dir string) bool {
+	return strings.Contains(strings.ToLower(filepath.ToSlash(dir)), "/tools/sdk/")
+}
+
+// insertSDKIncludeDirs 将闭包发现的 SDK 目录插回 SDK 组，避免追加到 Arduino libraries 之后。
+func insertSDKIncludeDirs(list, extras []string) []string {
+	if len(extras) == 0 {
+		return list
 	}
+	last := -1
+	for i, dir := range list {
+		if isPIOFrameworkSDKDir(dir) {
+			last = i
+		}
+	}
+	if last < 0 {
+		for _, extra := range extras {
+			list = appendUnique(list, extra)
+		}
+		return list
+	}
+	out := make([]string, 0, len(list)+len(extras))
+	out = append(out, list[:last+1]...)
+	for _, extra := range extras {
+		exists := false
+		for _, dir := range list {
+			if samePathFold(dir, extra) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			out = append(out, extra)
+		}
+	}
+	out = append(out, list[last+1:]...)
+	return out
 }
 
 // dirContainsHeader 判断目录直接包含 .h 头文件（用于库根目录作为 include 根）。
