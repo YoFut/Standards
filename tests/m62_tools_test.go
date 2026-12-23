@@ -71,7 +71,7 @@ func TestY01GoCandidateGroupingAndNoUnapprovedLaunch(t *testing.T) {
 	if strings.Contains(res.Stdout+res.Stderr, "toolchain@v0.0.1-go1.26.10") {
 		t.Fatalf("默认输出不应展开逐个候选绝对路径:\n%s", res.Stdout+res.Stderr)
 	}
-	resVerbose := runYofutEnv(t, dir, env, "check", "--mode", "auto", "--format", "text", "--verbose", "--progress", "none", "--root", dir)
+	resVerbose := runYofutEnv(t, dir, env, "check", "--mode", "auto", "--format", "text", "--verbose", "--progress", "none", "--width", "1000", "--root", dir)
 	if !strings.Contains(resVerbose.Stdout, "toolchain@v0.0.1-go1.26.10") {
 		t.Fatalf("verbose 应保留完整拒绝明细:\n%s", resVerbose.Stdout)
 	}

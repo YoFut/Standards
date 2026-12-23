@@ -235,6 +235,15 @@ func validateCompileArgs(root string, args []string) error {
 func withinRootAbs(root, target string) bool {
 	root = filepath.Clean(root)
 	target = filepath.Clean(target)
+	// Windows 临时目录可能以 8.3 短路径出现；统一解析真实路径后再比较。
+	if r, err := filepath.EvalSymlinks(root); err == nil {
+		root = r
+	}
+	if t, err := filepath.EvalSymlinks(target); err == nil {
+		target = t
+	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
+		target = filepath.Join(parent, filepath.Base(target))
+	}
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
 		return false

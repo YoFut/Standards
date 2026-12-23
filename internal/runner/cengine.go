@@ -298,6 +298,9 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			sort.Strings(toolNames)
 			for _, t := range toolNames {
 				msg := fmt.Sprintf("缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", t, targetMissing[t])
+				if opt.PIO != nil && opt.PIO.Primary != nil {
+					msg = fmt.Sprintf("PlatformIO 环境 %s 缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", opt.PIO.Primary.Name, t, targetMissing[t])
+				}
 				if mode == "native" {
 					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: msg, ReasonCode: "tool_not_installed"})
 				} else {
@@ -415,6 +418,9 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			sort.Strings(toolNames)
 			for _, t := range toolNames {
 				msg := fmt.Sprintf("缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", t, missingTools[t])
+				if opt.PIO != nil && opt.PIO.Primary != nil {
+					msg = fmt.Sprintf("PlatformIO 环境 %s 缺少目标编译工具 %s，影响 %d 个翻译单元；不以上述宿主 GCC 冒充交叉编译器", opt.PIO.Primary.Name, t, missingTools[t])
+				}
 				if mode == "native" {
 					res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: msg, ReasonCode: "tool_not_installed"})
 				} else {

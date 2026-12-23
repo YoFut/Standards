@@ -23,7 +23,14 @@ func copyProjectForTool(root string) (string, func(), error) {
 	if err != nil {
 		return "", nil, err
 	}
-	cleanup := func() { _ = os.RemoveAll(dst) }
+	cleanup := func() {
+		for i := 0; i < 10; i++ {
+			if err := os.RemoveAll(dst); err == nil || os.IsNotExist(err) {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr

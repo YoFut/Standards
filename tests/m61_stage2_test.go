@@ -357,7 +357,7 @@ process.exit(3);
 		// 输出超限。
 		dir3, _ := makeProject(`
 if (process.argv.includes('--version')) { console.log('Version 7.0.2'); process.exit(0); }
-console.log('x'.repeat(5 * 1024 * 1024));
+fs.writeSync(1, 'x'.repeat(5 * 1024 * 1024));
 process.exit(0);
 `)
 		res = runYofutEnv(t, dir3, env, "check", "--mode", "native", "--format", "json", "--root", dir3)
