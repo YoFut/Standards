@@ -1,7 +1,10 @@
 // 本文件验证报告双状态模型：候选/未知统计、执行状态计数与旧报告兼容。
 package report
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestFinalizeCandidateDoesNotBlockExitCode(t *testing.T) {
 	r := New("check")
@@ -58,5 +61,29 @@ func TestFinalizeLegacyReportUnchanged(t *testing.T) {
 	}
 	if r.VerdictCounts != nil || r.ExecutionStatusCounts != nil {
 		t.Fatalf("旧报告不应出现双状态附加字段")
+	}
+}
+func TestExecutionPolicyEvidenceFields(t *testing.T) {
+	r := New("check")
+	r.Executions = append(r.Executions, Execution{
+		Tool: "go", Operation: "typecheck", ExitCode: 0, ParseStatus: "ok",
+		Policy: &ExecutionPolicyEvidence{
+			Network: "deny", DependencyDownload: "deny", ToolchainAutoInstall: "deny",
+			SourceReadonly: true, BuildIsolated: true, EnvironmentInherit: "allowlist",
+			Enforced: []string{"env-allowlist"}, NotEnforced: []string{"network-namespace"},
+		},
+		ContextDigests: map[string]string{"config": "sha256:abc"},
+		Capabilities:   map[string]string{"resolvedCalls": "complete"},
+	})
+	r.Finalize(false)
+	data, err := r.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(data)
+	for _, want := range []string{`"policy"`, `"sourceReadonly": true`, `"contextDigests"`, `"capabilities"`, `"network-namespace"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("执行证据缺少 %s: %s", want, out)
+		}
 	}
 }

@@ -229,6 +229,21 @@ type Counters struct {
 	Hits int `json:"hits"`
 }
 
+// ExecutionPolicyEvidence 记录本次执行实际生效/未生效的隔离限制。
+type ExecutionPolicyEvidence struct {
+	Network              string   `json:"network,omitempty"`
+	DependencyDownload   string   `json:"dependencyDownload,omitempty"`
+	ToolchainAutoInstall string   `json:"toolchainAutoInstall,omitempty"`
+	SourceReadonly       bool     `json:"sourceReadonly,omitempty"`
+	BuildIsolated        bool     `json:"buildIsolated,omitempty"`
+	EnvironmentInherit   string   `json:"environmentInherit,omitempty"`
+	EnvironmentAllow     []string `json:"environmentAllow,omitempty"`
+	TimeoutSeconds       int      `json:"timeoutSeconds,omitempty"`
+	MaxOutputBytes       int      `json:"maxOutputBytes,omitempty"`
+	Enforced             []string `json:"enforced,omitempty"`
+	NotEnforced          []string `json:"notEnforced,omitempty"`
+}
+
 // Execution 记录一次外部工具执行的可审计证据（不包含原始输出）。
 type Execution struct {
 	Project          string   `json:"project,omitempty"`
@@ -255,8 +270,13 @@ type Execution struct {
 	ExitCode         int      `json:"exitCode"`
 	ParseStatus      string   `json:"parseStatus"`
 	ValidDiagnostics int      `json:"validDiagnostics"`
-	FailureCode      string   `json:"failureCode,omitempty"`
-	Reason           string   `json:"reason,omitempty"`
+	FailureCode      string                   `json:"failureCode,omitempty"`
+	Reason           string                   `json:"reason,omitempty"`
+	Adapter          string                   `json:"adapter,omitempty"`
+	ContextDigests   map[string]string        `json:"contextDigests,omitempty"`
+	Capabilities     map[string]string        `json:"capabilities,omitempty"`
+	Policy           *ExecutionPolicyEvidence `json:"policy,omitempty"`
+	OutputDigest     string                   `json:"outputDigest,omitempty"`
 }
 
 // ToolchainObservation 表示工程生态与工具链解析摘要（用于终端树与 JSON）。
