@@ -80,7 +80,8 @@ func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (
 		}
 	}
 	if pio != nil && pio.Primary != nil {
-		return planFromPlatformIOEnv(root, pio, gccPath)
+		env := selectPIOEnvForFile(rel, pio)
+		return planFromPlatformIOEnv(root, pio, env, gccPath)
 	}
 
 	ext := strings.ToLower(filepath.Ext(rel))
@@ -252,8 +253,7 @@ func withinRootAbs(root, target string) bool {
 }
 
 // planFromPlatformIOEnv 使用解析后的 PlatformIO 环境生成带框架头文件与目标参数的编译计划。
-func planFromPlatformIOEnv(root string, pio *PIOInfo, gccPath string) (cCompilePlan, error) {
-	env := pio.Primary
+func planFromPlatformIOEnv(root string, pio *PIOInfo, env *PIOEnv, gccPath string) (cCompilePlan, error) {
 	ctx := BuildPIOCompileContext(root, pio, env)
 	for _, rej := range ctx.RejectedFlags {
 		if strings.HasPrefix(rej, "拒绝危险") {
