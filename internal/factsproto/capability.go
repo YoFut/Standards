@@ -7,45 +7,45 @@ import (
 )
 
 const (
-	CapFileExists              = "file.exists"
-	CapSyntaxAST               = "syntax.ast"
+	CapFileExists               = "file.exists"
+	CapSyntaxAST                = "syntax.ast"
 	CapNativeCompileDiagnostics = "native.compile_diagnostics"
-	CapCallResolved            = "call.resolved"
-	CapReceiverType            = "receiver.type"
-	CapConstantEvaluation      = "constant.evaluation"
-	CapArrayBoundKind          = "array.bound_kind"
-	CapTargetContext           = "target.context"
-	CapCallGraph               = "call.graph"
-	CapDataflowProvenance      = "dataflow.provenance"
-	CapEvidenceBound           = "evidence.bound"
-	CapSourceProductionScope   = "source.production_scope"
+	CapCallResolved             = "call.resolved"
+	CapReceiverType             = "receiver.type"
+	CapConstantEvaluation       = "constant.evaluation"
+	CapArrayBoundKind           = "array.bound_kind"
+	CapTargetContext            = "target.context"
+	CapCallGraph                = "call.graph"
+	CapDataflowProvenance       = "dataflow.provenance"
+	CapEvidenceBound            = "evidence.bound"
+	CapSourceProductionScope    = "source.production_scope"
 )
 
 // canonicalBases 把规则能力标识的写法规范化到协议基础能力。
 var canonicalBases = map[string]string{
-	"file.exists":                 CapFileExists,
-	"syntax.ast":                  CapSyntaxAST,
-	"syntax":                      CapSyntaxAST,
-	"native.compile_diagnostics":  CapNativeCompileDiagnostics,
-	"compile_diagnostics":         CapNativeCompileDiagnostics,
-	"call.resolved":               CapCallResolved,
-	"call_resolved":               CapCallResolved,
-	"receiver.type":               CapReceiverType,
-	"receiver_type":               CapReceiverType,
-	"constant.evaluation":         CapConstantEvaluation,
-	"constant_evaluation":         CapConstantEvaluation,
-	"array.bound_kind":            CapArrayBoundKind,
-	"array_bound_kind":            CapArrayBoundKind,
-	"target.context":              CapTargetContext,
-	"target_context":              CapTargetContext,
-	"call.graph":                  CapCallGraph,
-	"call_graph":                  CapCallGraph,
-	"dataflow.provenance":         CapDataflowProvenance,
-	"dataflow_provenance":         CapDataflowProvenance,
-	"evidence.bound":              CapEvidenceBound,
-	"evidence_bound":              CapEvidenceBound,
-	"source.production_scope":     CapSourceProductionScope,
-	"production_scope":            CapSourceProductionScope,
+	"file.exists":                CapFileExists,
+	"syntax.ast":                 CapSyntaxAST,
+	"syntax":                     CapSyntaxAST,
+	"native.compile_diagnostics": CapNativeCompileDiagnostics,
+	"compile_diagnostics":        CapNativeCompileDiagnostics,
+	"call.resolved":              CapCallResolved,
+	"call_resolved":              CapCallResolved,
+	"receiver.type":              CapReceiverType,
+	"receiver_type":              CapReceiverType,
+	"constant.evaluation":        CapConstantEvaluation,
+	"constant_evaluation":        CapConstantEvaluation,
+	"array.bound_kind":           CapArrayBoundKind,
+	"array_bound_kind":           CapArrayBoundKind,
+	"target.context":             CapTargetContext,
+	"target_context":             CapTargetContext,
+	"call.graph":                 CapCallGraph,
+	"call_graph":                 CapCallGraph,
+	"dataflow.provenance":        CapDataflowProvenance,
+	"dataflow_provenance":        CapDataflowProvenance,
+	"evidence.bound":             CapEvidenceBound,
+	"evidence_bound":             CapEvidenceBound,
+	"source.production_scope":    CapSourceProductionScope,
+	"production_scope":           CapSourceProductionScope,
 }
 
 // capabilityLanguages 是允许的语言前缀别名。

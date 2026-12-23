@@ -10,16 +10,16 @@ import (
 
 // ExecutionPolicy 是适配器请求携带的执行策略声明。
 type ExecutionPolicy struct {
-	Network               string   `json:"network,omitempty"`
-	DependencyDownload    string   `json:"dependencyDownload,omitempty"`
-	ToolchainAutoInstall  string   `json:"toolchainAutoInstall,omitempty"`
-	SourceFilesystem      string   `json:"sourceFilesystem,omitempty"`
-	BuildFilesystem       string   `json:"buildFilesystem,omitempty"`
-	EnvironmentInherit    string   `json:"environmentInherit,omitempty"`
-	EnvironmentAllow      []string `json:"environmentAllow,omitempty"`
-	TimeoutSeconds        int      `json:"timeoutSeconds,omitempty"`
-	MaxProcesses          int      `json:"maxProcesses,omitempty"`
-	MaxOutputBytes        int      `json:"maxOutputBytes,omitempty"`
+	Network              string   `json:"network,omitempty"`
+	DependencyDownload   string   `json:"dependencyDownload,omitempty"`
+	ToolchainAutoInstall string   `json:"toolchainAutoInstall,omitempty"`
+	SourceFilesystem     string   `json:"sourceFilesystem,omitempty"`
+	BuildFilesystem      string   `json:"buildFilesystem,omitempty"`
+	EnvironmentInherit   string   `json:"environmentInherit,omitempty"`
+	EnvironmentAllow     []string `json:"environmentAllow,omitempty"`
+	TimeoutSeconds       int      `json:"timeoutSeconds,omitempty"`
+	MaxProcesses         int      `json:"maxProcesses,omitempty"`
+	MaxOutputBytes       int      `json:"maxOutputBytes,omitempty"`
 }
 
 // AdapterRequest 表示 yofut 发送给适配器的请求。
@@ -58,13 +58,13 @@ func (r *AdapterRequest) Validate() []string {
 
 // AdapterResponse 表示适配器返回结果；失败必须显式分类，不能以空事实冒充通过。
 type AdapterResponse struct {
-	SchemaVersion int         `json:"schemaVersion"`
-	Facts         *Facts      `json:"facts,omitempty"`
-	ExitCode      int         `json:"exitCode"`
-	ParseStatus   string      `json:"parseStatus,omitempty"`
-	FailureCode   string      `json:"failureCode,omitempty"`
-	Reason        string      `json:"reason,omitempty"`
-	Stderr        string      `json:"stderr,omitempty"`
+	SchemaVersion int    `json:"schemaVersion"`
+	Facts         *Facts `json:"facts,omitempty"`
+	ExitCode      int    `json:"exitCode"`
+	ParseStatus   string `json:"parseStatus,omitempty"`
+	FailureCode   string `json:"failureCode,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	Stderr        string `json:"stderr,omitempty"`
 }
 
 // Validate 校验响应结构与失败分类；ok=false 时结论必须按失败处理。
