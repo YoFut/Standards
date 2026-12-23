@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ type externalSpec struct {
 	Args        []string
 	Dir         string
 	Env         []string
+	Stdin       string
 	Timeout     time.Duration
 	OutputLimit int
 	Policy      *config.ExecutionConfig
@@ -116,6 +118,9 @@ func runExternal(ctx context.Context, spec externalSpec) externalResult {
 	cmd := exec.Command(spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
+	if spec.Stdin != "" {
+		cmd.Stdin = strings.NewReader(spec.Stdin)
+	}
 	if cmd.Env == nil {
 		cmd.Env = sanitizedToolEnv()
 	}

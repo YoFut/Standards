@@ -411,7 +411,7 @@ func runTSSemanticAdapter(ctx context.Context, root string, opt Options, matched
 		return nil, finish()
 	}
 	resp, issues := factsproto.DecodeAdapterResponse([]byte(er.Output))
-	if len(issues) > 0 || resp == nil {
+	if resp == nil {
 		exec.ParseStatus = "corrupt_output"
 		exec.FailureCode = "tool_crashed"
 		exec.Reason = "TS Compiler API 适配器响应无效: " + truncateText(strings.Join(issues, "；"), 200)
@@ -424,9 +424,12 @@ func runTSSemanticAdapter(ctx context.Context, root string, opt Options, matched
 			exec.FailureCode = "tool_crashed"
 		}
 		exec.Reason = truncateText(resp.Reason, 240)
-		if resp.FailureCode == "typescript_load_failed" {
-			exec.FailureCode = "typescript_load_failed"
-		}
+		return nil, finish()
+	}
+	if len(issues) > 0 {
+		exec.ParseStatus = "corrupt_output"
+		exec.FailureCode = "tool_crashed"
+		exec.Reason = "TS Compiler API 适配器响应无效: " + truncateText(strings.Join(issues, "；"), 200)
 		return nil, finish()
 	}
 	exec.ParseStatus = "ok_json"

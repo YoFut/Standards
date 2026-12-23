@@ -22,6 +22,7 @@ type ToolSelection struct {
 	Name           string
 	Policy         string
 	Path           string
+	Args           []string
 	Version        string
 	Digest         string
 	Source         string
