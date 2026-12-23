@@ -18,9 +18,15 @@ curl -LsSf https://github.com/YoFut/Standards/releases/latest/download/install.s
 ```
 
 ```powershell
-# Windows PowerShell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
+# Windows · PowerShell 7+（pwsh，默认脚本）
+pwsh -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
+
+# Windows · Windows PowerShell 5.1（兼容脚本，需先下载再执行）
+irm https://github.com/YoFut/Standards/releases/latest/download/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+powershell -ExecutionPolicy ByPass -File .\install-pwsh5.ps1
 ```
+
+Windows 默认脚本 `install.ps1` 面向 PowerShell 7+（无 BOM，支持 `irm | iex` 管道执行）；`install-pwsh5.ps1` 作为向后兼容脚本提供给 Windows PowerShell 5.1（UTF-8 BOM，需下载后执行，避免 BOM 影响 `irm | iex`）。
 
 CI 或需要可复现环境时固定版本安装（推荐）：
 
@@ -30,7 +36,13 @@ sh install.sh --version 0.6.3 --no-modify-path
 ```
 
 ```powershell
+# PowerShell 7+（默认脚本）
+irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install.ps1 -OutFile install.ps1
 .\install.ps1 -Version 0.6.3 -NoModifyPath
+
+# Windows PowerShell 5.1
+irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+.\install-pwsh5.ps1 -Version 0.6.3 -NoModifyPath
 ```
 
 详细参数、环境变量、PATH 行为与安全边界见 [安装说明](docs/installation.md)。也可以下载对应平台压缩包、核对 `SHA256SUMS` 后手动解压。安装后重新打开终端（或按脚本提示 `source`），再确认：
@@ -161,7 +173,7 @@ exclude = ["vendor/**"]
   run: yofut check --ci --frozen --format json --root .
 ```
 
-Windows runner 使用 `install.ps1 -Version 0.6.3 -NoModifyPath -InstallDir ...`；退出码 `2` 视为阻断故障，`1` 视为规则违规。完整发布检查使用 `check --release --frozen`，并需准备精确锁、工具审批与生产证据。
+Windows runner 使用默认脚本 `install.ps1 -Version 0.6.3 -NoModifyPath -InstallDir ...`（PowerShell 7+），Windows PowerShell 5.1 使用 `install-pwsh5.ps1 -Version 0.6.3 -NoModifyPath -InstallDir ...`；退出码 `2` 视为阻断故障，`1` 视为规则违规。完整发布检查使用 `check --release --frozen`，并需准备精确锁、工具审批与生产证据。
 
 ## 文档导航
 

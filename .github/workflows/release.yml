@@ -76,4 +76,4 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" dist/yofut_*.zip dist/yofut_*.tar.gz dist/SHA256SUMS scripts/install/install.sh scripts/install/install.ps1 --title "yofut ${version}" --generate-notes
+          gh release create "$GITHUB_REF_NAME" dist/yofut_*.zip dist/yofut_*.tar.gz dist/SHA256SUMS scripts/install/install.sh scripts/install/install.ps1 scripts/install/install-pwsh5.ps1 --title "yofut ${version}" --generate-notes

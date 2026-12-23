@@ -75,7 +75,7 @@ ARCH="$(uname -m 2>/dev/null || echo unknown)"
 case "$OS" in
 Linux) ;;
 *)
-	echo "错误: 当前脚本仅支持 Linux amd64；检测到系统 $OS（Windows 请使用 install.ps1）" >&2
+	echo "错误: 当前脚本仅支持 Linux amd64；检测到系统 $OS（Windows 请使用 install.ps1 或 install-pwsh5.ps1）" >&2
 	exit 2
 	;;
 esac

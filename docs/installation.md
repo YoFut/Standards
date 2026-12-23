@@ -10,11 +10,20 @@ Linux amd64：
 curl -LsSf https://github.com/YoFut/Standards/releases/latest/download/install.sh | sh
 ```
 
-Windows PowerShell：
+Windows PowerShell 7+（`pwsh`，默认脚本）：
 
 ```powershell
-powershell -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
+pwsh -ExecutionPolicy ByPass -c "irm https://github.com/YoFut/Standards/releases/latest/download/install.ps1 | iex"
 ```
+
+Windows PowerShell 5.1（`powershell`，向后兼容脚本，需先下载再执行）：
+
+```powershell
+irm https://github.com/YoFut/Standards/releases/latest/download/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+powershell -ExecutionPolicy ByPass -File .\install-pwsh5.ps1
+```
+
+Windows 默认脚本 `install.ps1` 面向 PowerShell 7+（无 BOM UTF-8，支持 `irm | iex` 管道执行）；`install-pwsh5.ps1` 作为向后兼容脚本提供给 Windows PowerShell 5.1（UTF-8 BOM，需下载后通过文件执行；BOM 会导致 `irm | iex` 解析失败）。两者参数与环境变量一致。
 
 默认行为：
 
@@ -36,8 +45,13 @@ sh install.sh --version 0.6.3 --install-dir "$HOME/.local/bin" --no-modify-path
 ```
 
 ```powershell
+# PowerShell 7+（默认脚本）
 irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install.ps1 -OutFile install.ps1
 .\install.ps1 -Version 0.6.3 -InstallDir "$env:USERPROFILE\.local\bin" -NoModifyPath
+
+# Windows PowerShell 5.1
+irm https://github.com/YoFut/Standards/releases/download/v0.6.3/install-pwsh5.ps1 -OutFile install-pwsh5.ps1
+.\install-pwsh5.ps1 -Version 0.6.3 -InstallDir "$env:USERPROFILE\.local\bin" -NoModifyPath
 ```
 
 版本号通常省略 `v` 前缀（`0.6.3`，也接受 `v0.6.3`）。脚本会下载 `yofut_<版本>_<平台>.zip/tar.gz` 与 `SHA256SUMS`，先校验 SHA-256，再安全解压并原子替换可执行文件。
@@ -88,6 +102,7 @@ Windows 下载 `yofut_0.6.3_windows_amd64.zip` 与 `SHA256SUMS`，在 PowerShell
 | 下载失败或 403 | 检查网络/代理与版本号是否存在；CI 使用固定版本 URL |
 | SHA-256 校验失败 | 删除临时下载文件后重试；不要跳过校验 |
 | 平台不支持 | 当前仅提供 Windows amd64 与 Linux amd64；其他平台会明确报错退出 |
+| 在 PowerShell 7 中无法 `irm \| iex` 或脚本报错 | 使用默认脚本 `install.ps1`（PowerShell 7+，无 BOM，支持 `irm \| iex`）；`install-pwsh5.ps1` 仅用于 Windows PowerShell 5.1，需下载后以 `-File` 执行 |
 | 需要离线机器安装 | 在可联网机器下载归档与 `SHA256SUMS`，离线核对摘要后手动解压 |
 
 ## 7. 版本与资产命名
@@ -96,5 +111,5 @@ Windows 下载 `yofut_0.6.3_windows_amd64.zip` 与 `SHA256SUMS`，在 PowerShell
 - Windows：`yofut_<版本>_windows_amd64.zip`。
 - Linux：`yofut_<版本>_linux_amd64.tar.gz`。
 - 校验文件：`SHA256SUMS`（条目为归档文件名 + 小写 SHA-256）。
-- 安装脚本：每个 Release 同时提供 `install.sh` 与 `install.ps1`。
+- 安装脚本：每个 Release 同时提供 `install.sh`、`install.ps1`（默认，PowerShell 7+）与 `install-pwsh5.ps1`（Windows PowerShell 5.1 向后兼容）。
 - `/releases/latest/download/...` 只指向最新正式 Release；预发布版本需使用显式 tag URL 和 `--version`。

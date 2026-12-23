@@ -31,4 +31,4 @@
 - `starter-go` 报告不具发布资格；发布资格须由完整预设与强制证据满足。
 - 本地规则通过 `.yofut.toml` 的 `[policy] directories` 显式启用，不会自动扫描相邻仓库。
 - 发布归档同时提供 `SHA256SUMS`；请先校验摘要再解压。
-- 安装脚本（`install.sh` / `install.ps1`）随 Release 一并发布，使用说明见 `docs/installation.md`。
+- 安装脚本（`install.sh` / `install.ps1` / `install-pwsh5.ps1`）随 Release 一并发布，使用说明见 `docs/installation.md`。

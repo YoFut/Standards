@@ -1,4 +1,8 @@
-﻿# YoFut Standards 安装脚本（Windows）：从 GitHub Releases 校验并安装 yofut，可选配置用户 PATH。
+# YoFut Standards 安装脚本（默认，PowerShell 7+）：
+# 从 GitHub Releases 校验并安装 yofut，可选配置用户 PATH。
+# 以无 BOM UTF-8 保存，可直接通过 `pwsh -c "irm <url> | iex"` 执行；
+# Windows PowerShell 5.1 请使用 install-pwsh5.ps1。
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [string]$Version = $env:YOFUT_VERSION,
@@ -15,11 +19,22 @@ $ErrorActionPreference = 'Stop'
 $RepoUrl = if ($env:YOFUT_RELEASE_BASE) { $env:YOFUT_RELEASE_BASE } else { 'https://github.com/YoFut/Standards' }
 $ApiUrl = if ($env:YOFUT_API_BASE) { $env:YOFUT_API_BASE } else { 'https://api.github.com/repos/YoFut/Standards' }
 
+function Fail {
+    param([string]$Message)
+    [Console]::Error.WriteLine("错误: $Message")
+    exit 2
+}
+
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    Fail '本脚本需要 PowerShell 7+（pwsh）；Windows PowerShell 5.1 请使用 install-pwsh5.ps1'
+}
+
 function Show-Usage {
     @'
 用法: install.ps1 [[-Version] <版本>] [[-InstallDir] <目录>] [-NoModifyPath] [-Force]
 
 从 YoFut Standards GitHub Releases 下载并安装 yofut（Windows amd64）。
+适用于 PowerShell 7+（pwsh）；Windows PowerShell 5.1 请使用 install-pwsh5.ps1。
 
 参数:
   -Version <版本>       安装指定版本（如 0.6.3；CI 建议固定版本）
@@ -42,56 +57,35 @@ if ($env:YOFUT_NO_MODIFY_PATH -eq '1') {
     $NoModifyPath = $true
 }
 
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-} catch {
-}
-
-if ($env:OS -ne 'Windows_NT') {
-    Write-Error '错误: 当前脚本仅支持 Windows；Linux 请使用 install.sh'
-    exit 2
+if (-not $IsWindows) {
+    Fail '当前脚本仅支持 Windows；Linux 请使用 install.sh'
 }
 $Arch = $env:PROCESSOR_ARCHITEW6432
 if (-not $Arch) { $Arch = $env:PROCESSOR_ARCHITECTURE }
 if ($Arch -ne 'AMD64') {
-    Write-Error "错误: 当前仅提供 Windows amd64 产物；检测到架构 $Arch"
-    exit 2
+    Fail "当前仅提供 Windows amd64 产物；检测到架构 $Arch"
 }
 
 function Invoke-Download {
     param([string]$Uri, [string]$OutFile)
     $headers = @{ 'User-Agent' = 'yofut-installer' }
-    if ($PSVersionTable.PSVersion.Major -ge 6) {
-        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -MaximumRedirection 5
-    } else {
-        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing -MaximumRedirection 5
-    }
+    Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -MaximumRedirection 5
 }
 
 function Get-Sha256Hex {
     param([string]$Path)
-    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
     try {
-        $stream = [IO.File]::OpenRead($Path)
-        try {
-            $bytes = $sha.ComputeHash($stream)
-        } finally {
-            $stream.Dispose()
-        }
+        $bytes = [Security.Cryptography.SHA256]::HashData($stream)
     } finally {
-        $sha.Dispose()
+        $stream.Dispose()
     }
-    return ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+    return ([Convert]::ToHexString($bytes)).ToLowerInvariant()
 }
 
 function Get-LatestTag {
     $headers = @{ 'User-Agent' = 'yofut-installer' }
-    if ($PSVersionTable.PSVersion.Major -ge 6) {
-        $resp = Invoke-WebRequest -Uri "$ApiUrl/releases/latest" -Headers $headers -MaximumRedirection 5
-    } else {
-        $resp = Invoke-WebRequest -Uri "$ApiUrl/releases/latest" -Headers $headers -UseBasicParsing -MaximumRedirection 5
-    }
-    $obj = $resp.Content | ConvertFrom-Json
+    $obj = Invoke-RestMethod -Uri "$ApiUrl/releases/latest" -Headers $headers -MaximumRedirection 5
     if (-not $obj.tag_name) {
         throw '无法解析最新 Release 版本；请使用 -Version 指定版本'
     }
@@ -99,14 +93,17 @@ function Get-LatestTag {
 }
 
 if (-not $Version) {
-    $tag = Get-LatestTag
-    $Version = $tag.TrimStart('v')
+    try {
+        $tag = Get-LatestTag
+        $Version = $tag.TrimStart('v')
+    } catch {
+        Fail $_.Exception.Message
+    }
 } else {
     $Version = ([string]$Version).TrimStart('v')
 }
 if (-not $Version) {
-    Write-Error '错误: 版本号不能为空'
-    exit 2
+    Fail '版本号不能为空'
 }
 $Tag = "v$Version"
 $Asset = "yofut_${Version}_windows_amd64.zip"
@@ -115,8 +112,7 @@ if (-not $InstallDir) {
     $InstallDir = Join-Path $env:USERPROFILE '.local\bin'
 }
 if (-not $InstallDir.Trim()) {
-    Write-Error '错误: 安装目录不能为空'
-    exit 2
+    Fail '安装目录不能为空'
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('yofut-install-' + [Guid]::NewGuid().ToString('N'))
@@ -150,7 +146,6 @@ try {
     Write-Host 'SHA-256 校验通过'
 
     $extract = Join-Path $tmp 'extract'
-    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue } catch {}
     $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
     try {
         foreach ($entry in $zip.Entries) {
@@ -162,11 +157,7 @@ try {
     } finally {
         $zip.Dispose()
     }
-    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $extract -Force
-    } else {
-        [IO.Compression.ZipFile]::ExtractToDirectory($archivePath, $extract)
-    }
+    Expand-Archive -LiteralPath $archivePath -DestinationPath $extract -Force
     $bin = Get-ChildItem -LiteralPath $extract -Recurse -Filter 'yofut.exe' -File | Select-Object -First 1
     if (-not $bin) {
         throw '发布包中未找到 yofut.exe'
@@ -226,15 +217,20 @@ try {
         Write-Host "未修改 PATH；请将 $InstallDir 加入 PATH 后运行 yofut"
     }
 
-    & $target version *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $smokeOK = $false
+    try {
+        & $target version *> $null
+        $smokeOK = ($LASTEXITCODE -eq 0)
+    } catch {
+        $smokeOK = $false
+    }
+    if (-not $smokeOK) {
         Write-Warning "yofut 已复制到 $target，但执行 version 检查失败"
     } else {
         Write-Host "已安装 yofut $Version 到 $target"
     }
 } catch {
-    Write-Error "错误: $($_.Exception.Message)"
-    exit 2
+    Fail $_.Exception.Message
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
