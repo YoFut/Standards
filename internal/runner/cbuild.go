@@ -250,20 +250,40 @@ func validateCompileArgs(root string, args []string) error {
 func withinRootAbs(root, target string) bool {
 	root = filepath.Clean(root)
 	target = filepath.Clean(target)
-	// Windows 临时目录可能以 8.3 短路径出现；统一解析真实路径后再比较。
-	if r, err := filepath.EvalSymlinks(root); err == nil {
-		root = r
+	// Windows 临时目录可能以 8.3 短路径出现；对不存在的目标也要沿最近存在祖先解析，
+	// 否则 root 被展开为长路径而 target 仍是短路径，Rel 会误判越界。
+	if resolved, ok := evalPathWithExistingAncestor(root); ok {
+		root = resolved
 	}
-	if t, err := filepath.EvalSymlinks(target); err == nil {
-		target = t
-	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
-		target = filepath.Join(parent, filepath.Base(target))
+	if resolved, ok := evalPathWithExistingAncestor(target); ok {
+		target = resolved
 	}
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// evalPathWithExistingAncestor 解析路径中已存在的最近祖先，再拼回尚未创建的后缀。
+func evalPathWithExistingAncestor(path string) (string, bool) {
+	path = filepath.Clean(path)
+	var suffix []string
+	current := path
+	for {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved, true
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
 }
 
 // planFromPlatformIOEnv 使用解析后的 PlatformIO 环境生成带框架头文件与目标参数的编译计划。

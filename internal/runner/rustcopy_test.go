@@ -36,3 +36,25 @@ func TestCopyRustProjectPreservesRelativeVendor(t *testing.T) {
 		t.Fatalf("cleanup 应清理隔离根目录")
 	}
 }
+
+func TestWithinRootAbsHandlesMissingNestedPathUnderAlias(t *testing.T) {
+	base := t.TempDir()
+	realRoot := filepath.Join(base, "real")
+	if err := os.MkdirAll(realRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(realRoot, alias); err != nil {
+		t.Skipf("当前环境无法创建目录链接，跳过别名路径验证: %v", err)
+	}
+	target := filepath.Join(alias, "newdir", "deep", "Cargo.toml")
+	if _, ok := evalPathWithExistingAncestor(target); !ok {
+		t.Fatal("不存在的多层目标应沿最近存在祖先解析")
+	}
+	if !withinRootAbs(alias, target) {
+		t.Fatalf("别名根下的未创建多层路径应判定为根内: %s", target)
+	}
+	if withinRootAbs(alias, filepath.Join(base, "outside", "Cargo.toml")) {
+		t.Fatal("根外未创建路径不应判定为根内")
+	}
+}
