@@ -205,7 +205,7 @@ expires = "2099-01-01"
 // TestA10Transactions 验证事务外部 DB 写入、合法别名、条件更新结果检查与回滚行为。
 func TestA10Transactions(t *testing.T) {
 	dir := t.TempDir()
-	writeFile(t, dir, "go.mod", "module gorm.io/gorm\n\ngo 1.22\n")
+	writeFile(t, dir, "go.mod", "module gorm.io/gorm\n\ngo "+currentGoSeries()+"\n")
 	writeFile(t, dir, "gorm.go", gormStubSource)
 	writeFile(t, dir, "service/service.go", `package service
 

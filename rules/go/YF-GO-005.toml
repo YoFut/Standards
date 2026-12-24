@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-005/hit"
 negative = "fixtures/YF-GO-005/pass"
 remedy = "识别限流与有界读取包装器，压测并验证退出"
 boundary = "需识别限流与有界读取包装器，避免误报已受控路径"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

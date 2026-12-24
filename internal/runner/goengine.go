@@ -17,16 +17,29 @@ import (
 	"golang.org/x/tools/go/packages"
 
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/factsproto"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
+)
+
+// 诊断来源分级：只有原生诊断与语义事实可形成确认违规，词法回退只能作为候选。
+const (
+	diagOriginNative          = "native-diagnostic"
+	diagOriginSemantic        = "semantic-fact"
+	diagOriginSyntax          = "syntax-ast"
+	diagOriginStructural      = "structural-fact"
+	diagOriginLexicalFallback = "lexical-fallback"
 )
 
 // rawEngineDiag 表示尚未映射到报告模型的引擎诊断。
 type rawEngineDiag struct {
-	RuleID string
-	Path   string
-	Line   int
-	Column int
-	Symbol string
+	RuleID  string
+	Path    string
+	Line    int
+	Column  int
+	Symbol  string
+	Verdict string
+	Origin  string
 }
 
 // analyzeGo 对 matchedGo 中的生产 Go 文件加载包并执行已选规则分析器。
@@ -39,11 +52,12 @@ type rawEngineDiag struct {
 //
 // 返回：去重后的诊断与所有包加载、类型检查或分析器故障。
 func analyzeGo(ctx context.Context, root string, matchedGo []config.File, rules []planRule) ([]rawEngineDiag, []report.Failure) {
-	return analyzeGoAt(ctx, root, matchedGo, rules, "")
+	diags, failures, _ := analyzeGoAt(ctx, root, matchedGo, rules, goToolIdentity{}, Options{})
+	return diags, failures
 }
 
 // analyzeGoAt 使用指定 go 可执行文件所在目录执行包加载，避免依赖不明确的 PATH 顺序。
-func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rules []planRule, goBin string) ([]rawEngineDiag, []report.Failure) {
+func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rules []planRule, tool goToolIdentity, opt Options) ([]rawEngineDiag, []report.Failure, *factsproto.Facts) {
 	var failures []report.Failure
 	failSeen := map[string]bool{}
 	addFailure := func(kind, ruleID, p, msg string) {
@@ -71,7 +85,7 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 	}
 	if len(matchedRel) == 0 {
 		addFailure("coverage", "", "", "无匹配源码文件：未找到符合 include/exclude 的生产 Go 文件")
-		return nil, failures
+		return nil, failures, nil
 	}
 	patterns := make([]string, 0, len(patternSet))
 	for p := range patternSet {
@@ -79,20 +93,22 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 	}
 	sort.Strings(patterns)
 
+	env := goLoadEnv(opt, root, tool.Path)
 	cfg := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles |
 			packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo |
-			packages.NeedTypesSizes | packages.NeedImports,
+			packages.NeedTypesSizes | packages.NeedImports | packages.NeedModule,
 		Dir:     root,
-		Env:     offlineEnvFor(goBin),
+		Env:     env,
 		Tests:   true,
 		Context: ctx,
 	}
-	pkgs, err := packages.Load(cfg, patterns...)
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "加载并类型检查 Go 包", LocalDone: 0, LocalTotal: 1, Unit: "steps"})
+	pkgs, err := loadGoPackages(tool.Path, cfg, patterns)
 	if err != nil {
 		addFailure("package", "", "", "加载 Go 包失败: "+truncateText(err.Error(), 400))
 		if len(pkgs) == 0 {
-			return nil, failures
+			return nil, failures, extractGoFacts(ctx, root, matchedGo, nil, tool, env, err)
 		}
 	}
 
@@ -103,6 +119,10 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 			for i, e := range p.Errors {
 				if i >= 8 {
 					break
+				}
+				// 目录内 Go 文件均被构建标签排除属于覆盖缺口，不是包加载故障。
+				if strings.Contains(e.Msg, "build constraints exclude all Go files") {
+					continue
 				}
 				kind := "package"
 				if e.Kind == packages.TypeError || e.Kind == packages.ParseError {
@@ -138,11 +158,16 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 
 	var out []rawEngineDiag
 	seenDiag := map[string]bool{}
-	baseAnalyzed := 0
+	eligible := make([]*packages.Package, 0, len(pkgs))
 	for _, p := range pkgs {
 		if !isBasePackage(p) || pkgFailed[p.ID] || p.TypesInfo == nil || p.Fset == nil || p.Types == nil {
 			continue
 		}
+		eligible = append(eligible, p)
+	}
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "执行 Go 规则分析", LocalDone: 1, LocalTotal: 1 + len(eligible), Unit: "packages"})
+	baseAnalyzed := 0
+	for _, p := range eligible {
 		baseAnalyzed++
 		for _, an := range analyzers {
 			ref := analyzerRule[an.Name]
@@ -183,14 +208,17 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 					Line:   tpos.Line,
 					Column: tpos.Column,
 					Symbol: symbol,
+					Origin: diagOriginSemantic,
 				})
 			}
 		}
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "执行 Go 规则分析", LocalDone: 1 + baseAnalyzed, LocalTotal: 1 + len(eligible), Unit: "packages"})
 	}
 	if baseAnalyzed == 0 {
 		addFailure("package", "", "", "未加载到任何可分析的目标 Go 包：请确认模块 go.mod 与包解析完整")
 	}
-	return out, failures
+	facts := extractGoFacts(ctx, root, matchedGo, pkgs, tool, env, err)
+	return out, failures, facts
 }
 
 // catalogRuleRef 保存分析器名称到规则 ID 的映射。

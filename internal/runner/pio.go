@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 // PIOBoard 表示 boards/<board>.json 的解析结果。
@@ -35,6 +37,9 @@ type PIOEnv struct {
 	BuildFlags       []string
 	BuildUnflags     []string
 	PlatformPackages []string
+	MemoryType       string
+	LibExtraDirs     []string
+	BuildSrcFilter   []string
 	Active           bool
 }
 
@@ -156,7 +161,7 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		// 子配置覆盖标量；列表字段拼接父后子。
 		for _, k := range raw.Order {
 			switch k {
-			case "build_flags", "build_unflags", "platform_packages":
+			case "build_flags", "build_unflags", "platform_packages", "lib_extra_dirs", "build_src_filter":
 				if v := raw.Keys[k]; v != "" {
 					lists[k] = append(lists[k], v)
 				}
@@ -176,7 +181,7 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 					merged[k] = v
 				}
 			}
-			for _, k := range []string{"build_flags", "build_unflags", "platform_packages"} {
+			for _, k := range []string{"build_flags", "build_unflags", "platform_packages", "lib_extra_dirs", "build_src_filter"} {
 				if v := global.Keys[k]; v != "" {
 					lists[k] = append([]string{v}, lists[k]...)
 				}
@@ -198,6 +203,8 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 					expandedLists[k] = append(expandedLists[k], splitListTokens([]string{exp})...)
 				case "platform_packages":
 					expandedLists[k] = append(expandedLists[k], splitCommaList([]string{exp})...)
+				case "lib_extra_dirs", "build_src_filter":
+					expandedLists[k] = append(expandedLists[k], splitListTokens([]string{exp})...)
 				default:
 					expandedLists[k] = append(expandedLists[k], exp)
 				}
@@ -212,6 +219,9 @@ func ParsePlatformIO(root string) (*PIOInfo, error) {
 		env.BuildFlags = splitListTokens(lists["build_flags"])
 		env.BuildUnflags = splitListTokens(lists["build_unflags"])
 		env.PlatformPackages = splitCommaList(lists["platform_packages"])
+		env.MemoryType = strings.TrimSpace(merged["board_build.arduino.memory_type"])
+		env.LibExtraDirs = splitListTokens(lists["lib_extra_dirs"])
+		env.BuildSrcFilter = splitListTokens(lists["build_src_filter"])
 		board, berr := resolvePIOBoard(rootAbs, env.Board, info.BoardsDirs)
 		if berr != nil {
 			info.Warnings = append(info.Warnings, fmt.Sprintf("环境 %s: %v", name, berr))
@@ -759,6 +769,80 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 			ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
 		}
 	}
+	// 项目组件/库目录：PlatformIO lib_extra_dirs（如 components）与常见 components/lib 布局。
+	extraBases := make([]string, 0, len(env.LibExtraDirs)+3)
+	for _, raw := range env.LibExtraDirs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" || strings.HasPrefix(clean, "${") {
+			continue
+		}
+		abs := clean
+		if !filepath.IsAbs(abs) {
+			abs = filepath.Join(rootAbs, filepath.FromSlash(clean))
+		}
+		abs = filepath.Clean(abs)
+		if withinRootAbs(rootAbs, abs) && isDir(abs) {
+			extraBases = appendUnique(extraBases, abs)
+			allowedRoots = append(allowedRoots, abs)
+		}
+	}
+	for _, rel := range []string{"components", "lib", "libs"} {
+		abs := filepath.Join(rootAbs, rel)
+		if isDir(abs) {
+			extraBases = appendUnique(extraBases, abs)
+		}
+	}
+	for _, base := range extraBases {
+		entries, rerr := os.ReadDir(base)
+		if rerr != nil {
+			if isDir(base) {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, base)
+			}
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			comp := filepath.Join(base, e.Name())
+			if dirContainsHeader(comp) {
+				ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, comp)
+			}
+			for _, sub := range []string{"include", "src"} {
+				if d := filepath.Join(comp, sub); isDir(d) {
+					ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
+				}
+			}
+		}
+	}
+	// .pio/libdeps/<env>/<lib> 依赖库 include/src。
+	if libdeps, lerr := os.ReadDir(filepath.Join(rootAbs, ".pio", "libdeps")); lerr == nil {
+		for _, envDir := range libdeps {
+			if !envDir.IsDir() {
+				continue
+			}
+			envPath := filepath.Join(rootAbs, ".pio", "libdeps", envDir.Name())
+			libs, rerr := os.ReadDir(envPath)
+			if rerr != nil {
+				continue
+			}
+			for _, lib := range libs {
+				if !lib.IsDir() {
+					continue
+				}
+				libPath := filepath.Join(envPath, lib.Name())
+				for _, sub := range []string{"include", "src", ""} {
+					d := libPath
+					if sub != "" {
+						d = filepath.Join(libPath, sub)
+					}
+					if isDir(d) {
+						ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, d)
+					}
+				}
+			}
+		}
+	}
 	// 框架头文件与宏。
 	fwDirs, missing := resolveFrameworkDirs(pkgRoots, env)
 	if missing != "" {
@@ -767,6 +851,8 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 	for _, dir := range fwDirs {
 		ctx.IncludeDirs = appendUnique(ctx.IncludeDirs, dir)
 	}
+	// 只按项目实际 include 闭包补充 SDK 组件头目录，避免 Windows 命令行超长。
+	addNeededSDKIncludeDirs(rootAbs, &ctx, env)
 	lowerFW := map[string]bool{}
 	for _, f := range env.Framework {
 		lowerFW[strings.ToLower(strings.TrimSpace(f))] = true
@@ -782,6 +868,9 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 		if norm != "" {
 			ctx.Defines = append(ctx.Defines, "-DCONFIG_IDF_TARGET_"+norm)
 		}
+	}
+	if lowerFW["arduino"] && isESP32MCU(env.MCU) {
+		ctx.Defines = appendDefinesUnique(ctx.Defines, arduinoESP32FrameworkDefines(env, arduinoIDFVersionFromDirs(fwDirs))...)
 	}
 	if len(env.Framework) > 0 {
 		ctx.Defines = append(ctx.Defines, "-DPLATFORMIO=60100")
@@ -852,6 +941,91 @@ func BuildPIOCompileContext(root string, info *PIOInfo, env *PIOEnv) PIOCompileC
 		}
 	}
 	return ctx
+}
+
+// isESP32MCU 判断目标是否属于 ESP32 系列。
+func isESP32MCU(mcu string) bool {
+	norm := strings.ToLower(strings.TrimSpace(mcu))
+	norm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(norm)
+	return strings.HasPrefix(norm, "esp32")
+}
+
+// appendDefinesUnique 按完整参数去重追加宏定义，保持框架与项目的既有顺序。
+func appendDefinesUnique(defines []string, values ...string) []string {
+	for _, value := range values {
+		if value == "" || containsStringExact(defines, value) {
+			continue
+		}
+		defines = append(defines, value)
+	}
+	return defines
+}
+
+// arduinoESP32FrameworkDefines 还原 Arduino-ESP32 框架的全局宏，不执行项目脚本。
+func arduinoESP32FrameworkDefines(env *PIOEnv, idfVersion string) []string {
+	defines := []string{
+		"-DHAVE_CONFIG_H",
+		`-DMBEDTLS_CONFIG_FILE="mbedtls/esp_config.h"`,
+		"-DUNITY_INCLUDE_CONFIG_H",
+		"-DWITH_POSIX",
+		"-D_GNU_SOURCE",
+		"-D_POSIX_READER_WRITER_LOCKS",
+	}
+	if idfVersion != "" {
+		defines = append(defines, `-DIDF_VER="`+sanitizeMacroString(idfVersion)+`"`)
+	}
+	defines = append(defines,
+		"-DESP_PLATFORM",
+		"-DESP32",
+		"-DARDUINO_ARCH_ESP32",
+	)
+	if env != nil {
+		if variant := sanitizeMacroString(env.Variant); variant != "" {
+			defines = append(defines, `-DARDUINO_VARIANT="`+variant+`"`)
+		}
+	}
+	return defines
+}
+
+func sanitizeMacroString(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.ReplaceAll(value, `\`, "")
+	value = strings.ReplaceAll(value, `"`, "")
+	return value
+}
+
+// arduinoIDFVersionFromDirs 从框架 SDK 路径定位 versions.txt，读取实际 IDF 版本。
+func arduinoIDFVersionFromDirs(fwDirs []string) string {
+	for _, dir := range fwDirs {
+		sl := filepath.ToSlash(dir)
+		idx := strings.Index(sl, "/tools/sdk/")
+		if idx < 0 {
+			continue
+		}
+		root := filepath.FromSlash(sl[:idx])
+		if version := frameworkIDFVersion(root); version != "" {
+			return version
+		}
+	}
+	return ""
+}
+
+func frameworkIDFVersion(pkg string) string {
+	data, err := os.ReadFile(filepath.Join(pkg, "tools", "sdk", "versions.txt"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "esp-idf:") {
+			continue
+		}
+		fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "esp-idf:")))
+		if len(fields) > 0 {
+			return fields[0]
+		}
+	}
+	return ""
 }
 
 func isDangerousPIOFlag(tok string) bool {
@@ -959,25 +1133,41 @@ func resolveFrameworkDirs(pkgRoots []string, env *PIOEnv) ([]string, string) {
 			}
 		}
 	}
-	sort.Strings(dirs)
 	return dirs, ""
 }
 
 func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
-	var dirs []string
+	var sdkDirs, coreDirs, variantDirs, libraryDirs []string
+	mcuNorm := strings.ToLower(strings.TrimSpace(env.MCU))
+	mcuNorm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcuNorm)
+	// 与 PlatformIO 框架声明一致：SDK 头优先于 Arduino core/libraries，
+	// 避免 WiFiClientSecure 等适配头遮蔽 ESP-IDF 的同名头。
+	if mcuNorm != "" {
+		if cand := filepath.Join(pkg, "tools", "sdk", mcuNorm, "include"); isDir(cand) {
+			sdkDirs = appendUnique(sdkDirs, cand)
+		}
+	} else if cand := filepath.Join(pkg, "tools", "sdk", "esp32", "include"); isDir(cand) {
+		sdkDirs = appendUnique(sdkDirs, cand)
+	}
+	if cand := filepath.Join(pkg, "tools", "sdk", "include"); isDir(cand) {
+		sdkDirs = appendUnique(sdkDirs, cand)
+	}
+	for _, d := range collectArduinoSDKIncludeDirs(pkg, env) {
+		sdkDirs = appendUnique(sdkDirs, d)
+	}
 	cores := filepath.Join(pkg, "cores")
 	if isDir(filepath.Join(cores, "esp32")) {
-		dirs = append(dirs, filepath.Join(cores, "esp32"))
+		coreDirs = appendUnique(coreDirs, filepath.Join(cores, "esp32"))
 	} else if entries, err := os.ReadDir(cores); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				dirs = append(dirs, filepath.Join(cores, e.Name()))
+				coreDirs = appendUnique(coreDirs, filepath.Join(cores, e.Name()))
 			}
 		}
 	}
 	if env.Variant != "" {
 		if d := filepath.Join(pkg, "variants", env.Variant); isDir(d) {
-			dirs = append(dirs, d)
+			variantDirs = appendUnique(variantDirs, d)
 		}
 	}
 	if entries, err := os.ReadDir(filepath.Join(pkg, "libraries")); err == nil {
@@ -988,24 +1178,411 @@ func arduinoIncludeDirs(pkg string, env *PIOEnv) []string {
 			}
 			base := filepath.Join(pkg, "libraries", e.Name())
 			if isDir(base) {
-				dirs = append(dirs, base)
+				libraryDirs = appendUnique(libraryDirs, base)
 				count++
 			}
 			if src := filepath.Join(base, "src"); isDir(src) {
-				dirs = append(dirs, src)
+				libraryDirs = appendUnique(libraryDirs, src)
 			}
 		}
 	}
-	for _, cand := range []string{
-		filepath.Join(pkg, "tools", "sdk", env.MCU, "include"),
-		filepath.Join(pkg, "tools", "sdk", "include"),
-		filepath.Join(pkg, "tools", "sdk", "esp32", "include"),
-	} {
-		if isDir(cand) {
-			dirs = append(dirs, cand)
+	var dirs []string
+	for _, group := range [][]string{sdkDirs, coreDirs, variantDirs, libraryDirs} {
+		for _, d := range group {
+			dirs = appendUnique(dirs, d)
 		}
 	}
 	return dirs
+}
+
+// collectArduinoSDKIncludeDirs 收集 ESP32 Arduino SDK 组件头目录与 sdkconfig 头目录。
+//
+// PlatformIO 构建会生成大量 -I；这里只读框架包内实际存在的头文件目录，
+// 覆盖 freertos/include、driver/include、json/cJSON 以及 memory_type 对应的 sdkconfig.h。
+func collectArduinoSDKIncludeDirs(pkg string, env *PIOEnv) []string {
+	mcu := strings.ToLower(strings.TrimSpace(env.MCU))
+	mcu = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcu)
+	if mcu == "" {
+		return nil
+	}
+	sdk := filepath.Join(pkg, "tools", "sdk", mcu)
+	if !isDir(sdk) {
+		return nil
+	}
+	var dirs []string
+	incRoot := filepath.Join(sdk, "include")
+	if isDir(incRoot) {
+		dirs = appendUnique(dirs, incRoot)
+	}
+	// 框架构建脚本固定提供 mbedTLS 端口与证书束头目录；
+	// esp_config.h 通过宏展开被包含，include 闭包扫描看不到它。
+	for _, rel := range []string{
+		filepath.Join("mbedtls", "port", "include"),
+		filepath.Join("mbedtls", "esp_crt_bundle", "include"),
+	} {
+		if d := filepath.Join(incRoot, rel); isDir(d) {
+			dirs = appendUnique(dirs, d)
+		}
+	}
+	mem := strings.ToLower(strings.TrimSpace(env.MemoryType))
+	memSelected := false
+	if mem != "" {
+		cand := filepath.Join(sdk, mem, "include")
+		if isDir(cand) {
+			dirs = appendUnique(dirs, cand)
+			memSelected = true
+		}
+	}
+	entries, rerr := os.ReadDir(sdk)
+	if rerr == nil && !memSelected {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		fallback := filepath.Join(sdk, "qio_qspi", "include")
+		if isDir(fallback) {
+			dirs = appendUnique(dirs, fallback)
+		} else {
+			for _, n := range names {
+				cand := filepath.Join(sdk, n, "include")
+				if isDir(cand) && fileExists(filepath.Join(cand, "sdkconfig.h")) {
+					dirs = appendUnique(dirs, cand)
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(dirs)
+	return dirs
+}
+
+// isStandardCHeader 判断是否为应由工具链提供的标准 C 头文件名。
+func isStandardCHeader(name string) bool {
+	switch strings.ToLower(name) {
+	case "assert.h", "complex.h", "ctype.h", "errno.h", "fenv.h", "float.h", "inttypes.h",
+		"iso646.h", "limits.h", "locale.h", "math.h", "setjmp.h", "signal.h", "stdalign.h",
+		"stdarg.h", "stdatomic.h", "stdbool.h", "stddef.h", "stdint.h", "stdio.h", "stdlib.h",
+		"stdnoreturn.h", "string.h", "tgmath.h", "threads.h", "time.h", "uchar.h", "wchar.h",
+		"wctype.h", "alloca.h", "unistd.h", "fcntl.h", "malloc.h", "memory.h", "sys/types.h":
+		return true
+	}
+	return false
+}
+
+var cIncludeDirectiveRe = regexp.MustCompile(`(?m)^\s*#\s*include\s*[<"]([^>"]+)[>"]`)
+
+var sdkIncludeDirCacheMu sync.Mutex
+var sdkIncludeDirCache = map[string][]string{}
+
+// addNeededSDKIncludeDirs 根据项目源码 include 闭包补充最少的 SDK 组件头目录。
+// 结果按项目根+初始 include 集合缓存，避免每个翻译单元重复扫描 SDK。
+func addNeededSDKIncludeDirs(rootAbs string, ctx *PIOCompileContext, env *PIOEnv) {
+	key := sha256Hex(append([]string{rootAbs}, ctx.IncludeDirs...)...)
+	sdkIncludeDirCacheMu.Lock()
+	if extras, ok := sdkIncludeDirCache[key]; ok {
+		sdkIncludeDirCacheMu.Unlock()
+		ctx.IncludeDirs = insertSDKIncludeDirs(ctx.IncludeDirs, extras)
+		return
+	}
+	sdkIncludeDirCacheMu.Unlock()
+	initial := map[string]bool{}
+	for _, d := range ctx.IncludeDirs {
+		initial[filepath.Clean(d)] = true
+	}
+	dirs := append([]string{}, ctx.IncludeDirs...)
+	addUnique := func(dir string) bool {
+		clean := filepath.Clean(dir)
+		for _, d := range dirs {
+			if samePathFold(d, clean) {
+				return false
+			}
+		}
+		dirs = append(dirs, clean)
+		return true
+	}
+	var sdkRoots []string
+	mcuNorm := ""
+	if env != nil {
+		mcuNorm = strings.ToLower(strings.TrimSpace(env.MCU))
+		mcuNorm = strings.NewReplacer("-", "", "_", "", " ", "").Replace(mcuNorm)
+	}
+	for _, d := range dirs {
+		sl := filepath.ToSlash(d)
+		if !strings.Contains(sl, "/tools/sdk/") || !strings.HasSuffix(sl, "/include") {
+			continue
+		}
+		if mcuNorm != "" && !strings.Contains(sl, "/tools/sdk/"+mcuNorm+"/") {
+			continue
+		}
+		sdkRoots = append(sdkRoots, d)
+	}
+	if len(sdkRoots) == 0 {
+		return
+	}
+	byBase := map[string][]string{}
+	for _, r := range sdkRoots {
+		_ = filepath.WalkDir(r, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				rel, _ := filepath.Rel(r, p)
+				if rel != "." && strings.Count(filepath.ToSlash(rel), "/") >= 6 {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if strings.EqualFold(filepath.Ext(d.Name()), ".h") {
+				key := strings.ToLower(d.Name())
+				byBase[key] = append(byBase[key], p)
+			}
+			return nil
+		})
+	}
+	skip := map[string]bool{".git": true, ".pio": true, ".tools": true, ".venv": true, ".yofut": true, "target": true, "node_modules": true, "build": true, "dist": true, ".ds-work": true, ".cache": true, "release": true, "deliverables": true, "python": true, "docs": true}
+	var queue []string
+	_ = filepath.WalkDir(rootAbs, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != rootAbs && skip[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		switch strings.ToLower(filepath.Ext(d.Name())) {
+		case ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh":
+			queue = append(queue, p)
+		}
+		return nil
+	})
+	visited := map[string]bool{}
+	enqueued := map[string]bool{}
+	for _, p := range queue {
+		enqueued[p] = true
+	}
+	for head := 0; head < len(queue) && head < 8000; head++ {
+		p := queue[head]
+		if visited[p] {
+			continue
+		}
+		visited[p] = true
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, m := range cIncludeDirectiveRe.FindAllStringSubmatch(string(data), -1) {
+			target := strings.TrimSpace(filepath.ToSlash(m[1]))
+			if target == "" || strings.HasPrefix(target, "/") || strings.Contains(target, "..") {
+				continue
+			}
+			if !strings.Contains(target, "/") && isStandardCHeader(target) {
+				continue
+			}
+			resolved := ""
+			for _, inc := range dirs {
+				cand := filepath.Join(inc, filepath.FromSlash(target))
+				if st, serr := os.Stat(cand); serr == nil && !st.IsDir() {
+					resolved = cand
+					break
+				}
+			}
+			if resolved == "" {
+				baseName := strings.ToLower(filepath.Base(filepath.FromSlash(target)))
+				targetLower := strings.ToLower(target)
+				for _, cand := range byBase[baseName] {
+					norm := filepath.ToSlash(cand)
+					normLower := strings.ToLower(norm)
+					suffix := "/" + targetLower
+					if !strings.HasSuffix(normLower, suffix) {
+						continue
+					}
+					if strings.Contains(normLower, "/tests/") || strings.Contains(normLower, "/test/") {
+						continue
+					}
+					root := norm[:len(norm)-len(suffix)]
+					if !strings.Contains(target, "/") {
+						baseRoot := strings.ToLower(filepath.Base(root))
+						if baseRoot == "sys" || baseRoot == "bits" || baseRoot == "machine" || baseRoot == "lwip" {
+							continue
+						}
+					}
+					if root != "" && isDir(filepath.FromSlash(root)) {
+						addUnique(filepath.FromSlash(root))
+					}
+					resolved = cand
+					break
+				}
+			}
+			if resolved != "" && !enqueued[resolved] && len(queue) < 8000 {
+				enqueued[resolved] = true
+				queue = append(queue, resolved)
+			}
+		}
+	}
+	var extras []string
+	for _, d := range dirs {
+		if !initial[filepath.Clean(d)] {
+			extras = append(extras, d)
+		}
+	}
+	sdkIncludeDirCacheMu.Lock()
+	if len(sdkIncludeDirCache) >= 16 {
+		sdkIncludeDirCache = map[string][]string{}
+	}
+	sdkIncludeDirCache[key] = append([]string{}, extras...)
+	sdkIncludeDirCacheMu.Unlock()
+	ctx.IncludeDirs = insertSDKIncludeDirs(ctx.IncludeDirs, extras)
+}
+
+func isPIOFrameworkSDKDir(dir string) bool {
+	return strings.Contains(strings.ToLower(filepath.ToSlash(dir)), "/tools/sdk/")
+}
+
+// insertSDKIncludeDirs 将闭包发现的 SDK 目录插回 SDK 组，避免追加到 Arduino libraries 之后。
+func insertSDKIncludeDirs(list, extras []string) []string {
+	if len(extras) == 0 {
+		return list
+	}
+	last := -1
+	for i, dir := range list {
+		if isPIOFrameworkSDKDir(dir) {
+			last = i
+		}
+	}
+	if last < 0 {
+		for _, extra := range extras {
+			list = appendUnique(list, extra)
+		}
+		return list
+	}
+	out := make([]string, 0, len(list)+len(extras))
+	out = append(out, list[:last+1]...)
+	for _, extra := range extras {
+		exists := false
+		for _, dir := range list {
+			if samePathFold(dir, extra) {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			out = append(out, extra)
+		}
+	}
+	out = append(out, list[last+1:]...)
+	return out
+}
+
+// dirContainsHeader 判断目录直接包含 .h 头文件（用于库根目录作为 include 根）。
+func dirContainsHeader(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.EqualFold(filepath.Ext(e.Name()), ".h") {
+			return true
+		}
+	}
+	return false
+}
+
+// pioFilterMatch 按 PlatformIO src filter 风格匹配相对 src 的路径。
+func pioFilterMatch(pattern, inner string) bool {
+	pattern = filepath.ToSlash(strings.TrimSpace(pattern))
+	inner = filepath.ToSlash(inner)
+	if pattern == "*" {
+		return true
+	}
+	var b strings.Builder
+	b.WriteString("^")
+	for i := 0; i < len(pattern); i++ {
+		c := pattern[i]
+		switch c {
+		case '*':
+			if i+1 < len(pattern) && pattern[i+1] == '*' {
+				b.WriteString(".*")
+				i++
+			} else {
+				b.WriteString("[^/]*")
+			}
+		case '?':
+			b.WriteString("[^/]")
+		case '.', '+', '(', ')', '|', '^', '$', '[', ']', '{', '}', '\\':
+			b.WriteByte('\\')
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	b.WriteString("$")
+	re, err := regexp.Compile(b.String())
+	if err != nil {
+		return false
+	}
+	return re.MatchString(inner)
+}
+
+// buildSrcFilterAllows 判断 src 下文件是否被 build_src_filter 选中。
+func buildSrcFilterAllows(filters []string, rel string) bool {
+	rel = filepath.ToSlash(rel)
+	if !strings.HasPrefix(rel, "src/") {
+		return true
+	}
+	inner := strings.TrimPrefix(rel, "src/")
+	var tokens []string
+	for _, f := range filters {
+		for _, tok := range strings.Fields(f) {
+			if strings.HasPrefix(tok, "+") || strings.HasPrefix(tok, "-") {
+				tokens = append(tokens, tok)
+			}
+		}
+	}
+	if len(tokens) == 0 {
+		return true
+	}
+	allowed := true
+	for _, tok := range tokens {
+		if strings.HasPrefix(tok, "+") {
+			allowed = false
+			break
+		}
+	}
+	for _, tok := range tokens {
+		op := tok[0]
+		pat := tok[1:]
+		if strings.HasPrefix(pat, "<") && strings.HasSuffix(pat, ">") {
+			pat = pat[1 : len(pat)-1]
+		}
+		if pioFilterMatch(pat, inner) {
+			allowed = op == '+'
+		}
+	}
+	return allowed
+}
+
+// selectPIOEnvForFile 为文件选择匹配 build_src_filter 的环境；无法匹配时回退主环境。
+func selectPIOEnvForFile(rel string, pio *PIOInfo) *PIOEnv {
+	if pio == nil || pio.Primary == nil {
+		return nil
+	}
+	if !strings.HasPrefix(filepath.ToSlash(rel), "src/") {
+		return pio.Primary
+	}
+	if buildSrcFilterAllows(pio.Primary.BuildSrcFilter, rel) {
+		return pio.Primary
+	}
+	for i := range pio.Envs {
+		if buildSrcFilterAllows(pio.Envs[i].BuildSrcFilter, rel) {
+			return &pio.Envs[i]
+		}
+	}
+	return pio.Primary
 }
 
 func findPackageDir(roots []string, match func(base string) bool) string {

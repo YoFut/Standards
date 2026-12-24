@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -29,7 +30,7 @@ type goBasicContext struct {
 }
 
 // analyzeGoBasic 对生产 Go 文件执行基础语法级规则检查。
-func analyzeGoBasic(ctx context.Context, root string, matched []config.File, rules []planRule) engineResult {
+func analyzeGoBasic(ctx context.Context, root string, matched []config.File, rules []planRule, opt Options) engineResult {
 	gd := &goBasicContext{root: root, rules: rules, byChk: map[string]planRule{}, seen: map[string]bool{}, errs: map[string]bool{}}
 	for _, pr := range rules {
 		gd.byChk[pr.Rule.Check] = pr
@@ -38,14 +39,20 @@ func analyzeGoBasic(ctx context.Context, root string, matched []config.File, rul
 		Kind: "builtin", Level: "syntax", Source: "go/parser+go/ast",
 		Detail: "基础 Go 语法与本地作用域/导入别名分析；不等同完整 go/types 语义",
 	})
+	var prodFiles []config.File
 	for _, f := range matched {
+		if strings.HasSuffix(strings.ToLower(f.Rel), "_test.go") || !strings.HasSuffix(strings.ToLower(f.Rel), ".go") {
+			continue
+		}
+		prodFiles = append(prodFiles, f)
+	}
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "解析 Go 源码", LocalDone: 0, LocalTotal: len(prodFiles), Unit: "files"})
+	for idx, f := range prodFiles {
 		if ctx.Err() != nil {
 			gd.res.Failures = append(gd.res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: "Go 基础分析被取消: " + ctx.Err().Error()})
 			break
 		}
-		if strings.HasSuffix(strings.ToLower(f.Rel), "_test.go") || !strings.HasSuffix(strings.ToLower(f.Rel), ".go") {
-			continue
-		}
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "解析 Go 源码", LocalDone: idx, LocalTotal: len(prodFiles), Unit: "files"})
 		data, exists, err := safeReadRootFile(root, f.Rel)
 		if err != nil {
 			gd.res.Failures = append(gd.res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: err.Error()})
@@ -108,7 +115,7 @@ func analyzeGoBasicFile(gd *goBasicContext, fset *token.FileSet, file *ast.File,
 			return
 		}
 		gd.seen[key] = true
-		gd.res.Diags = append(gd.res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol})
+		gd.res.Diags = append(gd.res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol, Origin: diagOriginSyntax})
 	}
 	// 预扫描本地函数是否返回 error。
 	for _, decl := range file.Decls {

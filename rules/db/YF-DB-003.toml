@@ -12,3 +12,15 @@ positive = "fixtures/YF-DB-003/hit"
 negative = "fixtures/YF-DB-003/pass"
 remedy = "识别回调参数及其别名，配套回滚测试"
 boundary = "识别回调参数及其别名；需配套回滚测试证明"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

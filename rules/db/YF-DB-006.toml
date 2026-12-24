@@ -12,3 +12,15 @@ positive = "fixtures/YF-DB-006/hit"
 negative = "fixtures/YF-DB-006/pass"
 remedy = "显式字段和有界分页。小型字典需证明约束"
 boundary = "小型字典需证明约束；无界查询不得以静态数量推断安全"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

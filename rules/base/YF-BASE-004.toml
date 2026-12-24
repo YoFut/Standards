@@ -12,3 +12,5 @@ positive = "fixtures/YF-BASE-004/hit"
 negative = "fixtures/YF-BASE-004/pass"
 remedy = "实际构建条件下检查依赖和路由，拆分注册"
 boundary = "按真实构建条件解析依赖与路由，不以目录名判断"
+
+requires = ["file.exists"]

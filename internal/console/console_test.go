@@ -141,6 +141,26 @@ func TestStreamingPlainAndTTYEvents(t *testing.T) {
 	if !strings.Contains(errBuf.String(), "\r\x1b[2K") {
 		t.Fatalf("TTY 进度应使用清行重绘序列: %q", errBuf.String())
 	}
+	// TTY 动态行包含百分比与经过时间，不使用进度条字符。
+	out.Reset()
+	errBuf.Reset()
+	rp := New(&out, &errBuf, Options{Color: "never", Progress: "none"})
+	rp.progress = "tty"
+	rp.OnEvent(progress.Event{Kind: progress.KindProgress, Phase: "prepare", Message: "读取配置"})
+	rp.OnEvent(progress.Event{Kind: progress.KindPlan, Message: "check · auto · 1 targets", Total: 100})
+	rp.OnEvent(progress.Event{Kind: progress.KindTargetStart, Target: "api", KindName: "go-module", Files: 3, Rules: 2, Total: 100})
+	rp.OnEvent(progress.Event{Kind: progress.KindEngineStart, Target: "api", Engine: "go.types", Rules: 2, Done: 10, Total: 100})
+	rp.OnEvent(progress.Event{Kind: progress.KindProgress, Phase: "engine", Target: "api", Engine: "go.types", Message: "执行 Go 规则分析", Done: 31, Total: 100, LocalDone: 14, LocalTotal: 86, Unit: "files"})
+	rp.Close()
+	tty := errBuf.String()
+	for _, want := range []string{"31%", "14/86 files", "go.types", "00:"} {
+		if !strings.Contains(tty, want) {
+			t.Fatalf("TTY 进度缺少 %q: %q", want, tty)
+		}
+	}
+	if strings.ContainsAny(tty, "█░▶") {
+		t.Fatalf("TTY 进度不应使用进度条字符: %q", tty)
+	}
 	// verbose 诊断逐条流式输出。
 	out.Reset()
 	errBuf.Reset()

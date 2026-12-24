@@ -61,6 +61,7 @@ type Result struct {
 	Resolution   []report.ResolutionEntry
 	Executions   []report.Execution
 	Warnings     []report.ToolWarning
+	Analysis     []report.AnalysisStatusEntry
 }
 
 // planRule 表示已实现且将交给引擎执行的规则。
@@ -156,7 +157,12 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 	}
 	mode := opt.analysisMode()
 	started := time.Now()
-	res := analyzeGoBasic(ctx, root, goFiles, rules)
+	basicOpt := opt
+	if mode != "basic" {
+		// auto/native 的语义路径会提供细粒度进度，基础语法分析不单独推进同一引擎进度。
+		basicOpt.Observer = nil
+	}
+	res := analyzeGoBasic(ctx, root, goFiles, rules, basicOpt)
 	res.Evidence = append(res.Evidence, report.Evidence{
 		Rule: "", Engine: "go.types", Kind: "builtin", Level: "syntax", Source: "go/parser+go/ast",
 	})
@@ -213,7 +219,19 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		Version: version, Digest: digest, Source: source,
 	})
 	nativeStart := time.Now()
-	diags, failures := analyzeGoAt(ctx, root, goFiles, rules, goPath)
+	if mismatch, detail := checkGoToolchain(root, version); mismatch {
+		res.Failures = append(res.Failures, report.Failure{Kind: "tool", Message: detail, ReasonCode: "toolchain_mismatch"})
+		res.Executions = append(res.Executions, report.Execution{
+			Tool: "go", Operation: "typecheck", RequestedMode: mode, ActualMode: "native",
+			ToolVersion: version, ToolDigest: digest, Entry: goPath, Source: source,
+			Files: len(goFiles), StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: 1, ParseStatus: "failed", FailureCode: "toolchain_mismatch", Reason: detail,
+		})
+		return res
+	}
+	toolIdentity := goToolIdentity{Path: goPath, Version: version, Digest: digest, Source: source}
+	diags, failures, goFacts := analyzeGoAt(ctx, root, goFiles, rules, toolIdentity, opt)
+	res.Facts = goFacts
 	res.Diags = append(res.Diags, diags...)
 	res.Failures = append(res.Failures, failures...)
 	res.Evidence = append(res.Evidence, report.Evidence{
@@ -225,6 +243,12 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 		ToolVersion: version, ToolDigest: digest, Entry: goPath, Source: source,
 		Files: len(goFiles), StartedAt: nativeStart.UTC().Format(time.RFC3339Nano), FinishedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		DurationMs: time.Since(nativeStart).Milliseconds(), ExitCode: 0, ParseStatus: "ok", ValidDiagnostics: len(diags),
+	}
+	if goFacts != nil {
+		exec.Adapter = "go-packages"
+		exec.OutputDigest = goFacts.Digest()
+		exec.ContextDigests = factsContextDigests(goFacts)
+		exec.Capabilities = factsCapabilityMap(goFacts)
 	}
 	if len(failures) > 0 {
 		exec.ExitCode = 1
@@ -303,6 +327,7 @@ func Run(ctx context.Context, opt Options) Result {
 		res.Coverage = append(res.Coverage, c)
 	}
 	var matched []config.File
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "匹配源码文件", LocalDone: 0, LocalTotal: 2, Unit: "steps"})
 	if opt.SingleFile != "" {
 		rel, relErr := config.SafeSingleFile(opt.Root, opt.SingleFile)
 		if relErr != nil {
@@ -326,6 +351,12 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "计算源码摘要", LocalDone: 1, LocalTotal: 2, Unit: "steps"})
+	var beforeDigests map[string]string
+	if executionPolicyFor(opt).SourceFilesystem == "readonly" {
+		beforeDigests = digestMatchedFiles(opt.Root, matched)
+	}
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "准备分析引擎", LocalDone: 2, LocalTotal: 2, Unit: "steps"})
 	groups := map[string][]planRule{}
 	ruleByID := map[string]planRule{}
 	var base003 *planRule
@@ -406,6 +437,9 @@ func Run(ctx context.Context, opt Options) Result {
 		emit(progress.Event{Kind: progress.KindEngineStart, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group)})
 		engineStart := time.Now()
 		out, ok := callEngineSafe(engineName, engineHandlers[engineName], ctx, opt.Root, opt, matched, group)
+		if ok {
+			enrichNativeFacts(engineName, opt.Root, opt, matched, &out, group...)
+		}
 		if !ok {
 			reason := "引擎 " + engineName + " 内部异常，已隔离"
 			fail := report.Failure{Kind: "tool", Project: opt.Project, Target: opt.Target, Message: reason, ReasonCode: "engine_panic"}
@@ -442,11 +476,35 @@ func Run(ctx context.Context, opt Options) Result {
 			}
 		}
 		engineFailed := len(out.Failures) > 0
+		engineEv := evidenceFromEngine(engineName, opt, out)
+		res.Analysis = append(res.Analysis, evidenceCapabilityEntries(opt, engineName, engineEv)...)
+		hitsByRule := map[string]int{}
+		for _, rd := range out.Diags {
+			hitsByRule[rd.RuleID]++
+		}
+		stageNow := normalizeStageOpt(opt.Stage)
+		ruleGates := map[string]ruleGate{}
+		for _, pr := range group {
+			ruleGates[pr.Rule.ID] = evaluateRuleGate(pr.Rule, engineEv, opt.analysisMode(), stageNow, hitsByRule[pr.Rule.ID] > 0)
+		}
 		diagsByRule := map[string][]report.Diagnostic{}
 		for _, rd := range out.Diags {
 			pr, ok := ruleByID[rd.RuleID]
 			if !ok {
 				continue
+			}
+			gate := ruleGates[rd.RuleID]
+			if gate.Verdict == "unknown" || gate.Verdict == "not_applicable" {
+				continue
+			}
+			// 证据完整时，低层回退不得把同名/近似模式升级为确认违规：
+			// 词法回退始终抑制；词法/语法级结果在规则要求类型/调用等语义能力时同样抑制。
+			if pr.Rule.HasRequirement() && gate.Verdict == "" {
+				lowLevel := rd.Origin == diagOriginLexicalFallback ||
+					((rd.Origin == diagOriginSyntax || rd.Origin == diagOriginStructural) && ruleRequiresSemanticEvidence(pr.Rule))
+				if lowLevel {
+					continue
+				}
 			}
 			key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
 			if seenDiag[key] {
@@ -465,6 +523,9 @@ func Run(ctx context.Context, opt Options) Result {
 				Engine:   pr.Rule.Engine,
 				Project:  opt.Project,
 				Target:   opt.Target,
+			}
+			if gate.Verdict == "candidate" || rd.Verdict == "candidate" {
+				d.Verdict = "candidate"
 			}
 			diagsByRule[rd.RuleID] = append(diagsByRule[rd.RuleID], d)
 			res.Diagnostics = append(res.Diagnostics, d)
@@ -487,24 +548,70 @@ func Run(ctx context.Context, opt Options) Result {
 		emit(progress.Event{Kind: progress.KindEngineEnd, Project: opt.Project, Target: opt.Target, Engine: engineName, Files: filesCount, Rules: len(group), Diagnostics: diagCount, Forbids: fCount, Errors: eCount, Warns: wCount, Failures: len(out.Failures), Duration: time.Since(engineStart)})
 		for _, pr := range group {
 			ds := diagsByRule[pr.Rule.ID]
+			gate := ruleGates[pr.Rule.ID]
+			if gate.Verdict != "" {
+				c := report.Coverage{ID: pr.Rule.ID, State: "partial", Files: filesCount, Engine: pr.Rule.Engine}
+				block := applyGateToCoverage(&c, gate)
+				addCoverage(c)
+				if block {
+					res.Failures = append(res.Failures, report.Failure{
+						Kind: "coverage", Rule: pr.Rule.ID, Message: gate.Reason, ReasonCode: "capability_missing",
+					})
+				}
+				continue
+			}
 			if out.NotApplicable != nil {
 				if reason, ok := out.NotApplicable[pr.Rule.ID]; ok {
-					addCoverage(report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason, Category: "not_executed"})
+					c := report.Coverage{ID: pr.Rule.ID, State: "not_applicable", Files: 0, Reason: reason, Category: "not_executed"}
+					if pr.Rule.HasRequirement() {
+						c.Verdict = "not_applicable"
+						c.RequiredEvidence = gate.Required
+						c.EvidenceLevel = gate.EvidenceLevel
+						c.AnalysisStatus = "complete"
+						c.EvidenceCoverage = gate.Coverage
+					}
+					addCoverage(c)
 					continue
 				}
 			}
 			switch {
 			case len(ds) > 0:
 				c := report.Coverage{ID: pr.Rule.ID, State: "findings", Files: filesCount, Category: "violation"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "violation"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = gate.EvidenceLevel
+					c.AnalysisStatus = "complete"
+					c.EvidenceCoverage = gate.Coverage
+				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
 					c.Category = "partial"
 				}
 				addCoverage(c)
 			case engineFailed:
-				addCoverage(report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证", Category: "execution_failed"})
+				c := report.Coverage{ID: pr.Rule.ID, State: "failed", Files: filesCount, Reason: "检查引擎失败，未能完成规则验证", Category: "execution_failed"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "unknown"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = "insufficient"
+					errStatus := "failed"
+					if engineEv.AnalysisState != "" {
+						errStatus = engineEv.AnalysisState
+					}
+					c.AnalysisStatus = errStatus
+					c.ReasonCode = "capability_missing"
+				}
+				addCoverage(c)
 			default:
 				c := report.Coverage{ID: pr.Rule.ID, State: "passed", Files: filesCount, Category: "passed"}
+				if pr.Rule.HasRequirement() {
+					c.Verdict = "pass"
+					c.RequiredEvidence = gate.Required
+					c.EvidenceLevel = gate.EvidenceLevel
+					c.AnalysisStatus = "complete"
+					c.EvidenceCoverage = gate.Coverage
+				}
 				if pr.Rule.Status == "partial" {
 					c.Reason = "部分实现: " + strings.Join(pr.Rule.Uncovered, "；")
 					c.Category = "partial"
@@ -636,6 +743,22 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	sourceVerified := false
+	sourceModified := false
+	if beforeDigests != nil {
+		after := digestMatchedFiles(opt.Root, matched)
+		changed := diffFileDigests(beforeDigests, after)
+		sourceVerified = true
+		if len(changed) > 0 {
+			sourceModified = true
+			res.Failures = append(res.Failures, report.Failure{
+				Kind: "tool", Project: opt.Project, Target: opt.Target,
+				Message:    "执行过程修改了受检源码（违反 sourceFilesystem=readonly）: " + strings.Join(changed, ", "),
+				ReasonCode: "source_modified",
+			})
+		}
+	}
+	res.Executions = attachExecutionPolicy(opt, res.Executions, sourceVerified, sourceModified)
 	res.Failures = tagFailures(res.Failures, opt)
 	if res.Diagnostics == nil {
 		res.Diagnostics = []report.Diagnostic{}

@@ -13,6 +13,18 @@ boundary = "启动入口 main 与测试文件按作用域排除；main 包内普
 positive = "fixtures/YF-GO-001/hit"
 negative = "fixtures/YF-GO-001/pass"
 
+requires = ["go.call.resolved"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"
+
 [params]
 symbols = [
   "builtin:panic",

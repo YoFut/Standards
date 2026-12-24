@@ -22,6 +22,7 @@ type ToolSelection struct {
 	Name           string
 	Policy         string
 	Path           string
+	Args           []string
 	Version        string
 	Digest         string
 	Source         string
@@ -216,22 +217,9 @@ func probeToolVersion(path string, args ...string) (string, error) {
 	return text, nil
 }
 
-// sanitizedToolEnv 返回不含项目目录、禁用网络下载的最小工具环境。
+// sanitizedToolEnv 返回按默认执行策略构造的受控工具环境（allowlist + 离线禁用变量）。
 func sanitizedToolEnv() []string {
-	var env []string
-	for _, kv := range os.Environ() {
-		key := kv
-		if i := strings.IndexByte(kv, '='); i >= 0 {
-			key = kv[:i]
-		}
-		switch key {
-		case "GOPROXY", "GOTOOLCHAIN", "GOWORK", "CARGO_NET_OFFLINE", "GOFLAGS":
-			continue
-		}
-		env = append(env, kv)
-	}
-	env = append(env, "GOPROXY=off", "GOTOOLCHAIN=local", "GOWORK=off", "CARGO_NET_OFFLINE=true")
-	return env
+	return envForPolicy(config.ExecutionConfig{}.WithDefaults())
 }
 
 // fileDigestHex 返回文件 SHA-256 摘要。

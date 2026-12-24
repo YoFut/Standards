@@ -15,6 +15,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -143,6 +144,38 @@ func lexC(src []byte) []cToken {
 	return out
 }
 
+// cConstantIdents 收集文件内宏/枚举/const 声明的编译期常量名，避免基础模式把定长数组误判为 VLA。
+func cConstantIdents(src []byte) map[string]bool {
+	out := map[string]bool{}
+	constRe := regexp.MustCompile(`\b(?:const|constexpr)\b[^;=]*\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[^;]+;`)
+	enumItemRe := regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:0[xX][0-9A-Fa-f]+|[0-9]+)`)
+	for _, m := range constRe.FindAllStringSubmatch(string(src), -1) {
+		out[m[1]] = true
+	}
+	for _, m := range enumItemRe.FindAllStringSubmatch(string(src), -1) {
+		out[m[1]] = true
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.HasPrefix(trim, "#define") {
+			continue
+		}
+		fields := strings.Fields(trim)
+		if len(fields) < 3 {
+			continue
+		}
+		name := fields[1]
+		if idx := strings.IndexByte(name, '('); idx > 0 {
+			continue
+		}
+		val := fields[2]
+		if regexp.MustCompile(`^(?:0[xX][0-9A-Fa-f]+|[0-9]+)[uUlL]*$`).MatchString(val) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // cDeclaredFuncs 返回文件中本地声明的函数与宏名，用于区分标准库同名用户函数。
 func cDeclaredFuncs(src []byte, toks []cToken) map[string]bool {
 	out := map[string]bool{}
@@ -201,13 +234,37 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 		byCheck[pr.Rule.Check] = pr
 	}
 	cSeen := map[string]bool{}
+	cIndex := map[string]int{}
 	add := func(ruleID, rel string, line, col int) {
 		key := ruleID + "|" + rel + "|" + itoa(line)
 		if cSeen[key] {
 			return
 		}
 		cSeen[key] = true
-		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col})
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginLexicalFallback})
+	}
+	addStructural := func(ruleID, rel string, line, col int) {
+		key := ruleID + "|" + rel + "|" + itoa(line)
+		if cSeen[key] {
+			return
+		}
+		cSeen[key] = true
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginStructural})
+	}
+	addNative := func(ruleID, rel string, line, col int) {
+		key := ruleID + "|" + rel + "|" + itoa(line)
+		diag := rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginNative}
+		if idx, ok := cIndex[key]; ok {
+			if res.Diags[idx].Origin != diagOriginNative {
+				res.Diags[idx] = diag
+			}
+			return
+		}
+		cSeen[key] = true
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, diag)
 	}
 	need := func(check string) (planRule, bool) {
 		pr, ok := byCheck[check]
@@ -331,7 +388,9 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			nativeFailure := ""
 			nativeReason := ""
 			var execArgs, execIncludes, execMacros []string
-			for _, f := range gccFiles {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "GCC 语法检查", LocalDone: 0, LocalTotal: len(gccFiles), Unit: "files"})
+			for idx, f := range gccFiles {
+				emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "GCC 语法检查", LocalDone: idx, LocalTotal: len(gccFiles), Unit: "files"})
 				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath, opt.WorkspaceRoot, opt.PIO)
 				if planErr != nil {
 					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: planErr.Error(), ReasonCode: "config_error"})
@@ -356,27 +415,22 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 						}
 					}
 				}
-				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				cmd := exec.CommandContext(runCtx, plan.CompilerPath, append(plan.Args, f.Rel)...)
-				cmd.Dir = root
-				cmd.Env = sanitizedToolEnv()
-				out, runErr := cmd.CombinedOutput()
-				cancel()
+				out, runErr := runCompilerPlan(ctx, plan.CompilerPath, root, append(plan.Args, f.Rel), envForPolicy(executionPolicyFor(opt)), 30*time.Second)
 				diags := parseGCCDiagnostics(string(out), f.Rel)
 				nativeValid += len(diags)
 				for _, d := range diags {
 					switch {
-					case d.option == "-Wvla":
+					case d.option == "-Wvla" || d.option == "-Walloca":
 						if ok3 {
-							add(ruleC3.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC3.Rule.ID, d.path, d.line, d.col)
 						}
 					case strings.HasPrefix(d.option, "-Wformat") || d.option == "-Wreturn-type" || d.option == "-Wreturn-local-addr":
 						if ok4 {
-							add(ruleC4.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC4.Rule.ID, d.path, d.line, d.col)
 						}
 					case d.option == "-Wconversion" || d.option == "-Wsign-conversion" || d.option == "-Wdouble-promotion":
 						if ok5 {
-							add(ruleC5.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC5.Rule.ID, d.path, d.line, d.col)
 						}
 					}
 				}
@@ -401,7 +455,14 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 						nativeParse = "failed"
 						nativeFailure = "tool_crashed"
 						nativeReason = truncateText(string(out), 200)
-						res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: "编译器执行失败: " + truncateText(string(out), 300)})
+						if nativeReason == "" && runErr != nil {
+							nativeReason = truncateText(runErr.Error(), 200)
+						}
+						msg := "编译器执行失败: " + truncateText(string(out), 300)
+						if strings.TrimSpace(string(out)) == "" && runErr != nil {
+							msg = "编译器执行失败: " + truncateText(runErr.Error(), 300)
+						}
+						res.Failures = append(res.Failures, report.Failure{Kind: "tool", Path: f.Rel, Message: msg})
 					} else {
 						nativeExit = 1
 						nativeParse = "diagnostics"
@@ -449,7 +510,10 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 	}
 
 	// 词法/结构规则。
-	for _, f := range cFiles {
+	for idx, f := range cFiles {
+		if !gccRan {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "内置结构分析", LocalDone: idx, LocalTotal: len(cFiles), Unit: "files"})
+		}
 		data, exists, err := safeReadRootFile(root, f.Rel)
 		if err != nil {
 			res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: err.Error()})
@@ -476,11 +540,13 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 			}
 		}
-		// C003 alloca 调用。
+		// C003 alloca 调用（含编译器内建名；仅结构化调用名匹配，确认受门禁约束）。
 		if pr, ok := need("c.dynamic-stack"); ok {
 			for i := 0; i+1 < len(toks); i++ {
-				if toks[i].Kind == "ident" && toks[i].Lit == "alloca" && toks[i+1].Lit == "(" && !isMemberAccess(toks, i) && !declared["alloca"] {
-					add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
+				name := toks[i].Lit
+				if toks[i].Kind == "ident" && (name == "alloca" || name == "__builtin_alloca" || name == "__builtin_alloca_with_align") &&
+					toks[i+1].Lit == "(" && !isMemberAccess(toks, i) && !declared[name] {
+					addStructural(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 				}
 			}
 		}
@@ -541,12 +607,14 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			}
 		}
 		if !gccRan {
-			// 基础模式 C003：动态变长数组声明。
+			// 基础模式 C003：动态变长数组声明（跳过已知编译期常量名）。
 			if pr, ok := need("c.dynamic-stack"); ok {
 				typeW := map[string]bool{"int": true, "char": true, "short": true, "long": true, "float": true, "double": true, "unsigned": true, "signed": true, "size_t": true, "uint8_t": true, "uint16_t": true, "uint32_t": true, "int8_t": true, "int16_t": true, "int32_t": true}
+				constants := cConstantIdents(data)
 				for i := 0; i+4 < len(toks); i++ {
 					if toks[i].Kind == "ident" && typeW[toks[i].Lit] &&
-						toks[i+1].Kind == "ident" && toks[i+2].Lit == "[" && toks[i+3].Kind == "ident" && toks[i+4].Lit == "]" {
+						toks[i+1].Kind == "ident" && toks[i+2].Lit == "[" && toks[i+3].Kind == "ident" && toks[i+4].Lit == "]" &&
+						!constants[toks[i+3].Lit] {
 						add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 					}
 				}
@@ -922,4 +990,66 @@ func probeDumpMachine(compiler string) string {
 		line = line[:128]
 	}
 	return line
+}
+
+// runCompilerPlan 在参数过长时使用内部生成的 GCC 响应文件执行编译检查。
+// 响应文件位于系统临时目录，内容仅来自已校验的编译计划，不读取项目内响应文件。
+func runCompilerPlan(ctx context.Context, compilerPath, dir string, args []string, env []string, timeout time.Duration) ([]byte, error) {
+	runArgs := args
+	if len(compilerPath)+1+commandArgsLength(args) > 16000 {
+		rspPath, err := buildResponseFile(args)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(rspPath)
+		runArgs = []string{"@" + filepath.ToSlash(rspPath)}
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, compilerPath, runArgs...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return cmd.CombinedOutput()
+}
+
+func commandArgsLength(args []string) int {
+	n := 0
+	for _, a := range args {
+		n += len(a) + 1
+	}
+	return n
+}
+
+// buildResponseFile 把参数写入临时响应文件；拒绝含控制字符的参数。
+func buildResponseFile(args []string) (string, error) {
+	f, err := os.CreateTemp("", "yofut-gcc-*.rsp")
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, a := range args {
+		if strings.ContainsAny(a, "\r\n\x00") {
+			f.Close()
+			os.Remove(f.Name())
+			return "", fmt.Errorf("编译参数含非法控制字符，无法写入响应文件")
+		}
+		b.WriteByte('"')
+		for _, r := range a {
+			if r == '\\' || r == '"' {
+				b.WriteByte('\\')
+			}
+			b.WriteRune(r)
+		}
+		b.WriteString("\"\n")
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		os.Remove(f.Name())
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
 }

@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-001/hit"
 negative = "fixtures/YF-RS-001/pass"
 remedy = "Clippy unwrap_used、expect_used，改用 Result 或显式匹配"
 boundary = "测试中的断言允许；生产业务必须改用 Result 或显式匹配"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

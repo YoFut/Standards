@@ -12,6 +12,7 @@ import (
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/facts"
+	"github.com/YoFut/Standards/internal/factsproto"
 	"github.com/YoFut/Standards/internal/plan"
 	"github.com/YoFut/Standards/internal/report"
 	"github.com/YoFut/Standards/internal/trust"
@@ -177,6 +178,44 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 		Detail: fmt.Sprintf("facts-v1 求值：命中 %d，证据完整=%t", len(eval.Hits), complete),
 	}
 	exec.ValidDiagnostics = len(out.Diags)
+	if r.HasRequirement() {
+		syntaxStatus := string(factsproto.StatusPartial)
+		if complete {
+			syntaxStatus = string(factsproto.StatusComplete)
+		}
+		caps := map[string]string{factsproto.CapSyntaxAST: syntaxStatus}
+		gate := gateForFactsOutcome(r, caps, ev.Complete && complete, opt, stage, len(eval.Hits) > 0)
+		if gate.Verdict != "" {
+			if gate.Verdict == "candidate" && len(out.Diags) > 0 {
+				for i := range out.Diags {
+					out.Diags[i].Verdict = "candidate"
+				}
+				c := coverage
+				applyGateToCoverage(&c, gate)
+				coverage = c
+				exec.ValidDiagnostics = len(out.Diags)
+				exec.ParseStatus = "findings"
+				exec.FailureCode = "capability_missing"
+				exec.Reason = truncateText(gate.Reason, 240)
+				return finish(out)
+			}
+			out.Diags = nil
+			exec.ValidDiagnostics = 0
+			c := coverage
+			block := applyGateToCoverage(&c, gate)
+			coverage = c
+			if block {
+				out.Failures = append(out.Failures, report.Failure{Kind: "coverage", Rule: r.ID, Message: gate.Reason, ReasonCode: "capability_missing"})
+			}
+			exec.ParseStatus = "incomplete"
+			exec.FailureCode = "capability_missing"
+			exec.Reason = truncateText(gate.Reason, 240)
+			return finish(out)
+		}
+		coverage.RequiredEvidence = gate.Required
+		coverage.EvidenceLevel = gate.EvidenceLevel
+		coverage.AnalysisStatus = "complete"
+	}
 	if !complete {
 		topCode := topIssueCode(ev.Codes, issues)
 		reason := "facts 证据不完整或不可信: " + strings.Join(dedupeStrings(issues), "；")
@@ -209,11 +248,17 @@ func runFactsRulePrepared(opt Options, pr planRule, matched []config.File, sh *f
 		coverage.State = "findings"
 		coverage.ReasonCode = "rule_violation"
 		coverage.Category = "violation"
+		if r.HasRequirement() {
+			coverage.Verdict = "violation"
+		}
 		exec.ParseStatus = "findings"
 	} else {
 		coverage.State = "passed"
 		coverage.ReasonCode = "verified"
 		coverage.Category = "passed"
+		if r.HasRequirement() {
+			coverage.Verdict = "pass"
+		}
 		exec.ParseStatus = "passed"
 	}
 	return finish(out)
@@ -282,6 +327,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 	sort.Strings(rels)
 	var evOnce sync.Once
 	var evidenceResult facts.EvidenceResult
+	evLoaded := false
 	loadEvidence := func() facts.EvidenceResult {
 		evOnce.Do(func() {
 			srcDigest, derr := sh.ensureSourceDigest(opt.Root)
@@ -309,6 +355,7 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 				},
 			})
 			sh.stats.EvidenceLoads++
+			evLoaded = true
 		})
 		return evidenceResult
 	}
@@ -408,6 +455,55 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		Detail: fmt.Sprintf("plan=%s；stage=%s；场景可信=%d/%d；命中=%d；额外违规=%d；完整=%t%s",
 			pl.Digest, stage, len(outcome.Cases), len(activeCases), len(eval.Hits), len(outcome.ExtraDiags), complete, deferredNote),
 	}
+	if r.HasRequirement() {
+		caps := map[string]string{
+			factsproto.CapSyntaxAST:          string(factsproto.StatusPartial),
+			factsproto.CapCallGraph:          string(factsproto.StatusUnavailable),
+			factsproto.CapDataflowProvenance: string(factsproto.StatusUnavailable),
+		}
+		if outcome.Complete {
+			caps[factsproto.CapSyntaxAST] = string(factsproto.StatusComplete)
+		}
+		hasGraph, hasFlow := planOpKinds(pl)
+		if outcome.Complete && hasGraph {
+			caps[factsproto.CapCallGraph] = string(factsproto.StatusPartial)
+		}
+		if outcome.Complete && hasFlow {
+			caps[factsproto.CapDataflowProvenance] = string(factsproto.StatusPartial)
+		}
+		hasEvidence := evLoaded && evidenceResult.Complete && len(evidenceResult.Issues) == 0
+		gate := gateForFactsOutcome(r, caps, hasEvidence, opt, stage, len(out.Diags) > 0)
+		if gate.Verdict != "" {
+			if gate.Verdict == "candidate" && len(out.Diags) > 0 {
+				for i := range out.Diags {
+					out.Diags[i].Verdict = "candidate"
+				}
+				c := coverage
+				applyGateToCoverage(&c, gate)
+				coverage = c
+				exec.ValidDiagnostics = len(out.Diags)
+				exec.ParseStatus = "findings"
+				exec.FailureCode = "capability_missing"
+				exec.Reason = truncateText(gate.Reason, 240)
+				return finish(out)
+			}
+			out.Diags = nil
+			exec.ValidDiagnostics = 0
+			c := coverage
+			block := applyGateToCoverage(&c, gate)
+			coverage = c
+			if block {
+				out.Failures = append(out.Failures, report.Failure{Kind: "coverage", Rule: r.ID, Message: gate.Reason, ReasonCode: "capability_missing"})
+			}
+			exec.ParseStatus = "incomplete"
+			exec.FailureCode = "capability_missing"
+			exec.Reason = truncateText(gate.Reason, 240)
+			return finish(out)
+		}
+		coverage.RequiredEvidence = gate.Required
+		coverage.EvidenceLevel = gate.EvidenceLevel
+		coverage.AnalysisStatus = "complete"
+	}
 	if !complete {
 		topCode := topIssueCode(codes, issues)
 		reason := strings.Join(issues, "；")
@@ -440,11 +536,17 @@ func runPlanRule(opt Options, pr planRule, matched []config.File, sh *factsShare
 		coverage.State = "findings"
 		coverage.ReasonCode = "rule_violation"
 		coverage.Category = "violation"
+		if r.HasRequirement() {
+			coverage.Verdict = "violation"
+		}
 		exec.ParseStatus = "findings"
 	} else {
 		coverage.State = "passed"
 		coverage.ReasonCode = "verified"
 		coverage.Category = "passed"
+		if r.HasRequirement() {
+			coverage.Verdict = "pass"
+		}
 		exec.ParseStatus = "passed"
 	}
 	return finish(out)
@@ -515,7 +617,8 @@ func normalizeStageOpt(stage string) string {
 // semanticBoundaryCode 判断是否为分析能力边界类原因码（非引擎异常/配置错误）。
 func semanticBoundaryCode(code string) bool {
 	switch code {
-	case "unknown_edges", "unknown_edges_partial", "guard_unproven", "isr_unresolved", "isr_no_entry":
+	case "unknown_edges", "unknown_edges_partial", "guard_unproven", "isr_unresolved", "isr_no_entry",
+		"capability_missing", "coverage_gap":
 		return true
 	}
 	return false

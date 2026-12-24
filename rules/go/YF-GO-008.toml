@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-008/hit"
 negative = "fixtures/YF-GO-008/pass"
 remedy = "go/analysis 检查调用目标与危险参数，使用显式参数及批准适配器"
 boundary = "检查调用目标与危险参数；显式参数与批准适配器不命中"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

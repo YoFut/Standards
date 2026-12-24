@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 )
 
@@ -67,11 +68,20 @@ func truncateText(s string, max int) string {
 }
 
 // setEnv 覆盖环境变量中的指定键，保留其他变量不变。
+// Windows 环境变量名大小写不敏感（常见 Path），避免追加出重复变量导致旧 PATH 生效。
 func setEnv(env []string, key, value string) []string {
 	prefix := key + "="
 	out := make([]string, 0, len(env)+1)
 	for _, item := range env {
-		if strings.HasPrefix(item, prefix) {
+		name := item
+		if i := strings.IndexByte(item, '='); i >= 0 {
+			name = item[:i]
+		}
+		match := strings.HasPrefix(item, prefix)
+		if !match && runtime.GOOS == "windows" {
+			match = strings.EqualFold(name, key)
+		}
+		if match {
 			continue
 		}
 		out = append(out, item)

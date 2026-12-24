@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-005/hit"
 negative = "fixtures/YF-RS-005/pass"
 remedy = "improper_ctypes、improper_ctypes_definitions 加项目白名单和 ABI 测试"
 boundary = "项目白名单与 ABI 测试；覆盖大小、偏移、对齐、空指针、容量不足及输出初始化"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

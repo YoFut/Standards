@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-009/hit"
 negative = "fixtures/YF-RS-009/pass"
 remedy = "rustc unused_must_use、static_mut_refs，显式处理错误与共享访问"
 boundary = "显式处理错误与共享访问；以 rustc 诊断为准"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

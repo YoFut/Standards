@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"time"
 )
 
 // FileName 表示工作区本地信任审批文件名。
@@ -30,6 +31,11 @@ type ToolApproval struct {
 	Path    string `json:"path"`
 	Digest  string `json:"digest"`
 	Version string `json:"version,omitempty"`
+	// 以下为 M7.0 扩展元数据；旧审批文件缺少这些字段时保持可读，且不视为批准新目标/能力。
+	Target       string   `json:"target,omitempty"`
+	Channel      string   `json:"channel,omitempty"`
+	ApprovedAt   string   `json:"approvedAt,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // CollectorApproval 表示一个已批准的 facts 证据采集器/来源标识。
@@ -83,6 +89,16 @@ func Load(root string) (*File, error) {
 		if strings.TrimSpace(t.Name) == "" || strings.TrimSpace(t.Path) == "" || !validDigest(t.Digest) {
 			return nil, fmt.Errorf("%s: tools[%d] 缺少 name/path 或摘要非法", FileName, i)
 		}
+		if t.ApprovedAt != "" {
+			if _, err := time.Parse(time.RFC3339, t.ApprovedAt); err != nil {
+				return nil, fmt.Errorf("%s: tools[%d].approvedAt 不是 RFC3339 时间: %v", FileName, i, err)
+			}
+		}
+		for _, capID := range t.Capabilities {
+			if strings.TrimSpace(capID) == "" {
+				return nil, fmt.Errorf("%s: tools[%d].capabilities 含空项", FileName, i)
+			}
+		}
 	}
 	for i, c := range f.Collectors {
 		if strings.TrimSpace(c.Name) == "" || !validDigest(c.Digest) {
@@ -133,7 +149,57 @@ func Save(root string, f *File) error {
 	return os.WriteFile(filepath.Join(root, FileName), buf.Bytes(), 0o644)
 }
 
+// ApproveToolRecord 按完整审批记录写入工具；路径规范化，缺失 approvedAt 时补当前 UTC 时间。
+//
+// 参数：
+//   - root：工作区根目录
+//   - rec：工具审批记录（Name/Path/Digest 必填；Target/Channel/ApprovedAt/Capabilities 可选）
+//
+// 返回：路径解析、校验或写入失败时返回错误。
+func ApproveToolRecord(root string, rec ToolApproval) error {
+	if strings.TrimSpace(rec.Name) == "" || !validDigest(rec.Digest) {
+		return fmt.Errorf("工具审批需要 name 与合法摘要")
+	}
+	real, err := filepath.EvalSymlinks(rec.Path)
+	if err != nil {
+		return fmt.Errorf("解析工具真实路径失败: %w", err)
+	}
+	real, err = filepath.Abs(real)
+	if err != nil {
+		return err
+	}
+	rec.Path = real
+	if rec.ApprovedAt == "" {
+		rec.ApprovedAt = time.Now().UTC().Format(time.RFC3339)
+	} else if _, err := time.Parse(time.RFC3339, rec.ApprovedAt); err != nil {
+		return fmt.Errorf("approvedAt 不是 RFC3339 时间: %v", err)
+	}
+	for _, capID := range rec.Capabilities {
+		if strings.TrimSpace(capID) == "" {
+			return fmt.Errorf("capabilities 含空项")
+		}
+	}
+	sort.Strings(rec.Capabilities)
+	f, err := Load(root)
+	if err != nil {
+		return err
+	}
+	replaced := false
+	for i := range f.Tools {
+		if f.Tools[i].Name == rec.Name && samePath(f.Tools[i].Path, real) {
+			f.Tools[i] = rec
+			replaced = true
+		}
+	}
+	if !replaced {
+		f.Tools = append(f.Tools, rec)
+	}
+	return Save(root, f)
+}
+
 // ApproveTool 添加或更新工具审批条目；要求路径存在并规范化为真实路径。
+//
+// 保留旧签名行为；已有条目的扩展元数据在版本更新时清空，避免摘要变化后沿用旧目标/能力声明。
 func ApproveTool(root, name, path, digest, version string) error {
 	if strings.TrimSpace(name) == "" || !validDigest(digest) {
 		return fmt.Errorf("工具审批需要 name 与合法摘要")
@@ -153,15 +219,57 @@ func ApproveTool(root, name, path, digest, version string) error {
 	replaced := false
 	for i := range f.Tools {
 		if f.Tools[i].Name == name && samePath(f.Tools[i].Path, real) {
-			f.Tools[i].Digest = digest
-			f.Tools[i].Version = version
+			// 摘要/版本变化视为重新审批，清空旧的目标与能力声明。
+			f.Tools[i] = ToolApproval{Name: name, Path: real, Digest: digest, Version: version,
+				ApprovedAt: time.Now().UTC().Format(time.RFC3339)}
 			replaced = true
 		}
 	}
 	if !replaced {
-		f.Tools = append(f.Tools, ToolApproval{Name: name, Path: real, Digest: digest, Version: version})
+		f.Tools = append(f.Tools, ToolApproval{Name: name, Path: real, Digest: digest, Version: version,
+			ApprovedAt: time.Now().UTC().Format(time.RFC3339)})
 	}
 	return Save(root, f)
+}
+
+// FindApprovedTool 返回与名称、真实路径和摘要完全匹配的审批记录。
+func FindApprovedTool(root, name, path, digest string) (ToolApproval, bool) {
+	f, err := Load(root)
+	if err != nil {
+		return ToolApproval{}, false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return ToolApproval{}, false
+	}
+	real, _ = filepath.Abs(real)
+	for _, t := range f.Tools {
+		if t.Name == name && samePath(t.Path, real) && t.Digest == digest {
+			return t, true
+		}
+	}
+	return ToolApproval{}, false
+}
+
+// ToolAllowsTarget 判断审批记录是否覆盖目标；旧记录未声明 target 时保持兼容（允许任意目标）。
+func ToolAllowsTarget(t ToolApproval, target string) bool {
+	if t.Target == "" {
+		return true
+	}
+	return t.Target == target
+}
+
+// ToolHasCapability 判断审批记录是否声明所需能力；旧记录未声明能力列表时保持兼容。
+func ToolHasCapability(t ToolApproval, capability string) bool {
+	if capability == "" || len(t.Capabilities) == 0 {
+		return true
+	}
+	for _, c := range t.Capabilities {
+		if c == capability {
+			return true
+		}
+	}
+	return false
 }
 
 // ApproveCollector 添加或更新 facts 采集器审批条目。

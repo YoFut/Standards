@@ -12,3 +12,15 @@ positive = "fixtures/YF-BASE-005/hit"
 negative = "fixtures/YF-BASE-005/pass"
 remedy = "识别类型和日志参数，改用批准的脱敏字段。报告不回显原文"
 boundary = "检查器不打印环境变量和原始凭据；机密文件不进入报告"
+
+requires = ["dataflow.provenance"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

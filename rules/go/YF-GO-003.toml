@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-003/hit"
 negative = "fixtures/YF-GO-003/pass"
 remedy = "contextcheck、lostcancel 加调用检查，传递请求 ctx。独立后台任务明确生命周期"
 boundary = "独立后台任务需明确生命周期；不以字符串匹配推断上下文来源"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

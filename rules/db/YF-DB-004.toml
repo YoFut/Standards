@@ -12,3 +12,15 @@ positive = "fixtures/YF-DB-004/hit"
 negative = "fixtures/YF-DB-004/pass"
 remedy = "检查已知调用和包装器，拆出事务外任务并验证重复提交"
 boundary = "检查已知调用和包装器，拆出事务外任务并验证重复提交"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

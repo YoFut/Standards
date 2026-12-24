@@ -90,6 +90,12 @@ var (
 	tscRecognizedRe = regexp.MustCompile(`(?m)^\s*.+?(?:\(\d+,\d+\):|\:\d+:\d+\s*-)\s*(?:error|warning)\s+TS\d+:`)
 )
 
+// tscExitWithDiagnostics 判断退出码是否表示“存在已解析诊断”。
+// tsc 通常以 1 退出，TypeScript 7 观察到以 2 退出且输出完整诊断。
+func tscExitWithDiagnostics(exitCode int) bool {
+	return exitCode == 1 || exitCode == 2
+}
+
 // parseTSCDiagnostics 解析 tsc/vue-tsc --pretty false 输出（兼容经典与 TS7 定位格式）。
 func parseTSCDiagnostics(out string) []jsSpan {
 	var spans []jsSpan
@@ -220,9 +226,14 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			args = append([]string{ts.Path}, j.args...)
 		}
 		started := time.Now()
+		pol := executionPolicyFor(opt)
+		timeout := time.Duration(pol.TimeoutSeconds) * time.Second
+		if timeout <= 0 {
+			timeout = defaultToolTimeout()
+		}
 		er := runExternal(ctx, externalSpec{
-			Path: binPath, Args: args, Dir: workDir, Env: sanitizedToolEnv(),
-			Timeout: defaultToolTimeout(), OutputLimit: 4 * 1024 * 1024,
+			Path: binPath, Args: args, Dir: workDir, Env: envForPolicy(pol),
+			Timeout: timeout, OutputLimit: pol.MaxOutputBytes, Policy: &pol,
 		})
 		cleanup()
 		exec := report.Execution{
@@ -264,7 +275,8 @@ func runJSNative(ctx context.Context, root string, opt Options, res engineResult
 			if len(spans) > 0 {
 				added := mapTSDiagnostics(&res, byCheck, spans, j.binName, exec.ExitCode)
 				exec.ValidDiagnostics = added
-				if exec.ExitCode == 1 {
+				// tsc 在存在诊断时可能以 1 或 2 退出（TypeScript 7 为 2）；已解析出诊断不是工具崩溃。
+				if tscExitWithDiagnostics(exec.ExitCode) {
 					exec.ParseStatus = "diagnostics"
 					ranAny = true
 				} else {

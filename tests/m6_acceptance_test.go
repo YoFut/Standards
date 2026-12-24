@@ -303,17 +303,20 @@ func TestW02NoConfigSingleFileAndBrokenConfig(t *testing.T) {
 		writeFile(t, dir, "hit.go", "package p\nfunc F(){ panic(\"x\") }\n")
 		writeFile(t, dir, "other.go", "package p\nfunc G(){ panic(\"y\") }\n")
 		res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", filepath.Join(dir, "hit.go"))
-		if res.Exit != 1 {
-			t.Fatalf("单文件命中应返回 1: %d %s", res.Exit, res.Stdout)
+		if res.Exit != 0 {
+			t.Fatalf("基础模式缺少类型语义应输出候选而非阻断: %d %s", res.Exit, res.Stdout)
 		}
 		rep := parseM6Report(t, res.Stdout)
+		if !strings.Contains(res.Stdout, `"verdict": "candidate"`) {
+			t.Fatalf("基础模式命中应为候选诊断: %s", res.Stdout)
+		}
 		for _, d := range rep.Diagnostics {
 			if d.Path == "other.go" {
 				t.Fatalf("单文件模式不得扫描其他文件: %+v", rep.Diagnostics)
 			}
 		}
 		if !hasDiagAt(rep, "YF-GO-001", "hit.go") {
-			t.Fatalf("单文件应产生命中: %+v", rep.Diagnostics)
+			t.Fatalf("单文件应产生候选命中: %+v", rep.Diagnostics)
 		}
 		// 位置参数与 --root 同时出现应拒绝。
 		res = runYofut(t, dir, nil, "check", "--root", dir, filepath.Join(dir, "hit.go"))
@@ -335,10 +338,13 @@ release = false
 func F(){ panic("x") }
 `)
 		res := runYofut(t, dir, nil, "check", "--mode", "basic", "--format", "json", "--root", dir)
-		if res.Exit != 1 {
-			t.Fatalf("无配置目录应可查并命中公共打印规则: %d %s", res.Exit, res.Stdout)
+		if res.Exit != 0 {
+			t.Fatalf("无配置目录基础模式应输出候选而非阻断: %d %s", res.Exit, res.Stdout)
 		}
 		rep := parseM6Report(t, res.Stdout)
+		if !hasDiagAt(rep, "YF-GO-001", "service.go") {
+			t.Fatalf("无配置目录应命中公共 panic 规则候选: %+v", rep.Diagnostics)
+		}
 		for _, d := range rep.Diagnostics {
 			if strings.HasPrefix(d.ID, "EX-") {
 				t.Fatalf("无配置不得自动加载 .yofut 本地规则: %+v", d)

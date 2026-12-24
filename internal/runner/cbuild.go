@@ -80,7 +80,13 @@ func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (
 		}
 	}
 	if pio != nil && pio.Primary != nil {
-		return planFromPlatformIOEnv(root, pio, gccPath)
+		env := selectPIOEnvForFile(rel, pio)
+		compiler := gccPath
+		ext := strings.ToLower(filepath.Ext(rel))
+		if ext == ".cc" || ext == ".cpp" || ext == ".cxx" {
+			compiler = siblingCompiler(gccPath, "g++")
+		}
+		return planFromPlatformIOEnv(root, pio, env, compiler)
 	}
 
 	ext := strings.ToLower(filepath.Ext(rel))
@@ -97,7 +103,7 @@ func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (
 	if _, err := os.Stat(compiler); err != nil && !filepath.IsAbs(compiler) {
 		// 继续交给 exec 查找相对命令名。
 	}
-	args := []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
 		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	return cCompilePlan{CompilerPath: compiler, Args: args, Tool: "gcc"}, nil
 }
@@ -113,9 +119,18 @@ func siblingCompiler(gccPath, name string) string {
 		if _, err := os.Stat(cand); err == nil {
 			return cand
 		}
-		cand2 := filepath.Join(dir, name+ext)
-		if _, err := os.Stat(cand2); err == nil {
-			return cand2
+	}
+	if strings.HasSuffix(strings.ToLower(stem), "gcc") {
+		prefix := stem[:len(stem)-3]
+		cand := filepath.Join(dir, prefix+"g++"+ext)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	if filepath.Base(name) == "g++" && strings.HasSuffix(strings.ToLower(stem), "-gcc") {
+		cand := filepath.Join(dir, stem[:len(stem)-4]+"-g++"+ext)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
 		}
 	}
 	if p, err := exec.LookPath(name); err == nil {
@@ -148,7 +163,7 @@ func planFromPlatformIO(content string) cCompilePlan {
 	if p, err := exec.LookPath(tool); err == nil {
 		return cCompilePlan{
 			CompilerPath: p,
-			Args:         []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr"},
+			Args:         []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr"},
 			Tool:         tool,
 		}
 	}
@@ -235,14 +250,13 @@ func validateCompileArgs(root string, args []string) error {
 func withinRootAbs(root, target string) bool {
 	root = filepath.Clean(root)
 	target = filepath.Clean(target)
-	// Windows 临时目录可能以 8.3 短路径出现；统一解析真实路径后再比较。
-	if r, err := filepath.EvalSymlinks(root); err == nil {
-		root = r
+	// Windows 临时目录可能以 8.3 短路径出现；对不存在的目标也要沿最近存在祖先解析，
+	// 否则 root 被展开为长路径而 target 仍是短路径，Rel 会误判越界。
+	if resolved, ok := evalPathWithExistingAncestor(root); ok {
+		root = resolved
 	}
-	if t, err := filepath.EvalSymlinks(target); err == nil {
-		target = t
-	} else if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
-		target = filepath.Join(parent, filepath.Base(target))
+	if resolved, ok := evalPathWithExistingAncestor(target); ok {
+		target = resolved
 	}
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
@@ -251,9 +265,29 @@ func withinRootAbs(root, target string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
+// evalPathWithExistingAncestor 解析路径中已存在的最近祖先，再拼回尚未创建的后缀。
+func evalPathWithExistingAncestor(path string) (string, bool) {
+	path = filepath.Clean(path)
+	var suffix []string
+	current := path
+	for {
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			for i := len(suffix) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, suffix[i])
+			}
+			return resolved, true
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", false
+		}
+		suffix = append(suffix, filepath.Base(current))
+		current = parent
+	}
+}
+
 // planFromPlatformIOEnv 使用解析后的 PlatformIO 环境生成带框架头文件与目标参数的编译计划。
-func planFromPlatformIOEnv(root string, pio *PIOInfo, gccPath string) (cCompilePlan, error) {
-	env := pio.Primary
+func planFromPlatformIOEnv(root string, pio *PIOInfo, env *PIOEnv, gccPath string) (cCompilePlan, error) {
 	ctx := BuildPIOCompileContext(root, pio, env)
 	for _, rej := range ctx.RejectedFlags {
 		if strings.HasPrefix(rej, "拒绝危险") {
@@ -270,7 +304,11 @@ func planFromPlatformIOEnv(root string, pio *PIOInfo, gccPath string) (cCompileP
 	if gccPath == "" {
 		return cCompilePlan{Tool: tool, SkipReason: "缺少目标编译器 " + tool}, nil
 	}
-	args := []string{"-fsyntax-only"}
+	if strings.Contains(strings.ToLower(filepath.Base(gccPath)), "g++") {
+		tool = strings.TrimSuffix(tool, "gcc") + "g++"
+	}
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	args = append(args, ctx.Args...)
 	return cCompilePlan{CompilerPath: gccPath, Args: args, Tool: tool}, nil
 }
@@ -387,7 +425,7 @@ func planFromCompileDB(root, workspaceRoot string, entry compileDBEntry) (cCompi
 			return cCompilePlan{Tool: filepath.Base(compilerName), SkipReason: fmt.Sprintf("编译数据库指定工具 %s 不在批准列表", filepath.Base(compilerName))}, nil
 		}
 	}
-	args := []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
 		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	args = append(args, filtered...)
 	return cCompilePlan{CompilerPath: compilerPath, Args: args, Tool: toolName}, nil

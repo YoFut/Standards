@@ -40,6 +40,7 @@ type m61Report struct {
 		Project  string `json:"project"`
 		Target   string `json:"target"`
 		Message  string `json:"message"`
+		Verdict  string `json:"verdict"`
 	} `json:"diagnostics"`
 	Summary struct {
 		Forbid          int `json:"forbid"`

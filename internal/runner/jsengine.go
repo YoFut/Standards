@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -286,7 +287,8 @@ func analyzeJS(ctx context.Context, root string, opt Options, matched []config.F
 		}
 		return data, exists
 	}
-	for _, f := range files {
+	for idx, f := range files {
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "js.ast", Message: "读取并分析前端文件", LocalDone: idx, LocalTotal: len(files), Unit: "files"})
 		data, exists := readData(f.Rel)
 		if !exists {
 			continue

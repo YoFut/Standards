@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-007/hit"
 negative = "fixtures/YF-RS-007/pass"
 remedy = "Clippy arithmetic_side_effects、cast_possible_truncation、cast_sign_loss。剂量使用 checked，计时回绕明确 wrapping"
 boundary = "剂量使用 checked，计时回绕明确 wrapping；W 级单独映射"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

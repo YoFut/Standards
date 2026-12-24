@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/factsproto"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -28,6 +29,8 @@ type engineResult struct {
 	Capabilities  []report.Capability
 	Resolution    []report.ResolutionEntry
 	Executions    []report.Execution
+	// Facts 是引擎产出的统一事实协议记录（如 Go 语义事实）。
+	Facts *factsproto.Facts
 }
 
 // analyzeBase 执行 base.policy 引擎的基础策略规则。

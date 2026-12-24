@@ -12,3 +12,15 @@ positive = "fixtures/YF-C-005/hit"
 negative = "fixtures/YF-C-005/pass"
 remedy = "GCC -Wconversion -Wsign-conversion -Wdouble-promotion，先验证范围"
 boundary = "先验证范围；W 级诊断单独映射，不被 -D warnings 意外升级"
+
+requires = ["c.native.compile_diagnostics", "c.target.context"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

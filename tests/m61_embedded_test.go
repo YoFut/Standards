@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/runner"
 )
 
@@ -567,11 +568,20 @@ func setupRustToolchainWorkspace(t *testing.T, target string, allowCustom bool) 
 	writeFile(t, root, "Cargo.toml", "[package]\nname=\"fw\"\nversion=\"0.1.0\"\nedition=\"2021\"\n")
 	writeFile(t, root, "src/lib.rs", "pub fn f(x: i32) -> i32 {\n    let y = x + 1;\n    y\n}\n")
 	writeFile(t, root, "rust-toolchain.toml", "channel = \"demo-esp-1.90.0.0\"\n")
-	allow := "false"
+	allowCustomValue := "false"
 	if allowCustom {
-		allow = "true"
+		allowCustomValue = "true"
+	}
+	allowlist := append([]string{}, config.DefaultEnvironmentAllow()...)
+	allowlist = append(allowlist, "YOFUT_FAKE_RUST_LOG", "YOFUT_FAKE_RUST_DUP")
+	quotedAllow := make([]string, len(allowlist))
+	for i, name := range allowlist {
+		quotedAllow[i] = fmt.Sprintf("%q", name)
 	}
 	writeFile(t, root, ".yofut.toml", fmt.Sprintf(`schema = 2
+[execution]
+environmentAllow = [%s]
+
 [workspace]
 name = "rustws"
 extends = ["base"]
@@ -591,7 +601,7 @@ kind = "cargo"
 extends = ["rust"]
 include = ["src/**/*.rs"]
 exclude = []
-`, target, allow))
+`, strings.Join(quotedAllow, ", "), target, allowCustomValue))
 	return root, rustc, cargo, clippy
 }
 

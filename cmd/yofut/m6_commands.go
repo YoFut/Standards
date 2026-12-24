@@ -77,20 +77,31 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		rep.AddFailure("config", "", "", "release 模式不允许 --project 子集检查")
 		return finishEarly()
 	}
-	plan, err := prepareM6Plan(root, opt, singleFile)
-	if err != nil {
-		rep.AddFailure("config", "", "", err.Error())
-		return finishEarly()
-	}
 	var live *console.Renderer
-	var observer progress.Observer
+	var rawObserver progress.Observer
 	if opt.format == "text" {
 		live = console.New(stdout, stderr, console.Options{
 			Color: opt.colorMode, Progress: opt.progressMode, GroupBy: opt.groupBy, Width: opt.widthMode,
 			MaxIssues: opt.maxIssues, Verbose: opt.verbose, Quiet: opt.quiet,
 		})
 		defer live.Close()
-		observer = live
+		rawObserver = live
+	}
+	prepareEmit := func(ev progress.Event) {
+		if rawObserver != nil {
+			rawObserver.OnEvent(ev)
+		}
+	}
+	prepareEmit(progress.Event{Kind: progress.KindProgress, Phase: "prepare", Message: "读取配置并发现工程目标"})
+	plan, err := prepareM6Plan(root, opt, singleFile, rawObserver)
+	if err != nil {
+		rep.AddFailure("config", "", "", err.Error())
+		return finishEarly()
+	}
+	observer := rawObserver
+	sched := buildProgressSchedule(plan)
+	if observer != nil {
+		observer = newProgressTracker(observer, sched)
 	}
 	emit := func(ev progress.Event) {
 		if observer != nil {
@@ -323,6 +334,15 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			ev.Target = tp.Target.Name
 			rep.Evidence = append(rep.Evidence, ev)
 		}
+		for _, a := range res.Analysis {
+			if a.Target == "" {
+				a.Target = tp.Target.Name
+			}
+			if a.Project == "" {
+				a.Project = tp.Target.Project
+			}
+			rep.AnalysisStatus = append(rep.AnalysisStatus, a)
+		}
 		// 为每条规则记录独立证据来源。
 		for _, c := range res.Coverage {
 			ruleEngine := ""
@@ -412,6 +432,15 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 		}
 		for _, c := range rep.Coverage {
 			if c.State == "deferred" {
+				eligible = false
+			}
+			if len(c.RequiredEvidence) > 0 && c.AnalysisStatus != "complete" {
+				eligible = false
+			}
+			if c.Verdict == "unknown" || c.Verdict == "candidate" {
+				eligible = false
+			}
+			if c.EvidenceCoverage != nil && c.EvidenceCoverage.UnknownFiles > 0 {
 				eligible = false
 			}
 		}

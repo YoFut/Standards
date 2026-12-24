@@ -12,3 +12,5 @@ positive = "fixtures/YF-BASE-006/hit"
 negative = "fixtures/YF-BASE-006/pass"
 remedy = "配置与调用检查，配套无效证书拒绝测试"
 boundary = "须以无效证书负向测试证明校验生效，不能只看配置项"
+
+requires = ["file.exists"]

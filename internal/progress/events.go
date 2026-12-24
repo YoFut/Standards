@@ -20,6 +20,7 @@ const (
 	KindTargetEnd   Kind = "target-end"
 	KindEngineStart Kind = "engine-start"
 	KindEngineEnd   Kind = "engine-end"
+	KindProgress    Kind = "progress"
 	KindDiagnostic  Kind = "diagnostic"
 	KindFailure     Kind = "failure"
 	KindCapability  Kind = "capability"
@@ -55,6 +56,15 @@ type Event struct {
 	Warns       int
 	Forbids     int
 	Duration    time.Duration
+	// Phase 表示当前进度阶段：prepare/target-prep/engine 等。
+	Phase string
+	// Done/Total 表示全局已完成/总工作单元（由上层进度调度计算）。
+	Done  int
+	Total int
+	// LocalDone/LocalTotal/Unit 表示当前阶段内部的完成数与单位（如文件、包、清单）。
+	LocalDone  int
+	LocalTotal int
+	Unit       string
 }
 
 // Observer 接收执行事件；实现方不得修改事件语义或阻塞执行。

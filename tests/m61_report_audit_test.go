@@ -90,10 +90,10 @@ include = ["**/*.go"]
 exclude = []
 `)
 	// goapp：违规（warn）。
-	writeFile(t, root, "goapp/go.mod", "module example.com/goapp\n\ngo 1.22\n")
+	writeFile(t, root, "goapp/go.mod", "module example.com/goapp\n\ngo "+currentGoSeries()+"\n")
 	writeFile(t, root, "goapp/app.go", "package app\nimport \"fmt\"\nfunc Run(){ fmt.Println(\"x\") }\n")
 	// plannedapp：计划中规则。
-	writeFile(t, root, "plannedapp/go.mod", "module example.com/planned\n\ngo 1.22\n")
+	writeFile(t, root, "plannedapp/go.mod", "module example.com/planned\n\ngo "+currentGoSeries()+"\n")
 	writeFile(t, root, "plannedapp/app.go", "package app\nfunc Run() error { return nil }\n")
 	// tsok：类型检查通过（含 partial 规则）。
 	writeFile(t, root, "tsok/tsconfig.json", `{"compilerOptions":{"strict":true,"noImplicitReturns":true}}`)
@@ -136,8 +136,14 @@ process.exit(2);
 	if rep.Summary.Planned == 0 || rep.Summary.Partial == 0 || rep.Summary.NotRun == 0 || rep.Summary.ExecutionFailed == 0 || rep.Summary.Violations == 0 {
 		t.Fatalf("分层计数应独立非零: %+v", rep.Summary)
 	}
-	if rep.Summary.Violations != len(rep.Diagnostics) {
-		t.Fatalf("违规计数应与诊断数一致: summary=%d diags=%d", rep.Summary.Violations, len(rep.Diagnostics))
+	candidates := 0
+	for _, d := range rep.Diagnostics {
+		if d.Verdict == "candidate" {
+			candidates++
+		}
+	}
+	if rep.Summary.Violations+candidates != len(rep.Diagnostics) {
+		t.Fatalf("违规/候选计数应与诊断数一致: violations=%d candidates=%d diags=%d %+v", rep.Summary.Violations, candidates, len(rep.Diagnostics), rep.Diagnostics)
 	}
 	// 详细文本（--verbose）与 JSON 计数一致。
 	text := runYofutEnv(t, root, env, "check", "--mode", "native", "--format", "text", "--progress", "none", "--verbose", "--width", "400", "--root", root)

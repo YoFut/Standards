@@ -331,7 +331,7 @@ func usageText() string {
   --strategy range|exact    锁策略（仅 lock --update）
   --timeout <秒>     单目标执行超时（0 表示使用内建分阶段超时）
   --color auto|always|never  文本颜色（默认 auto，遵循 NO_COLOR/FORCE_COLOR/CI）
-  --progress auto|tty|plain|none  串行进度输出（默认 auto；JSON 模式始终关闭）
+  --progress auto|tty|plain|none  串行进度输出（TTY 显示百分比/耗时/子阶段，无进度条；JSON 模式始终关闭）
   --group-by rule|file|kind   诊断分组方式（默认 rule）
   --width auto|N     文本排版宽度（默认 auto，读取终端宽度，回退 100）
   --max-issues <N>   最多显示的诊断条数（0 表示不截断）

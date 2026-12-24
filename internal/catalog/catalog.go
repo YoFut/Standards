@@ -138,6 +138,12 @@ type Rule struct {
 	Uncovered       []string       `toml:"uncovered"`
 	Params          map[string]any `toml:"params"`
 
+	// M7.0 最低证据声明：requires 全部满足、requires_any 至少满足一项才可确认判定。
+	Requires    []string        `toml:"requires"`
+	RequiresAny []string        `toml:"requires_any"`
+	Fallback    FallbackPolicy  `toml:"fallback"`
+	OnMissing   OnMissingPolicy `toml:"on_missing"`
+
 	Category      string `toml:"-"`
 	SourcePath    string `toml:"-"`
 	SourceKind    string `toml:"-"`
@@ -148,6 +154,33 @@ type Rule struct {
 	PlanPath   string     `toml:"-"`
 	PlanDigest string     `toml:"-"`
 	sourceFS   fs.FS
+}
+
+// FallbackPolicy 声明证据不足时是否允许基于低层证据产生候选命中。
+type FallbackPolicy struct {
+	Default string `toml:"default"`
+	Basic   string `toml:"basic"`
+	Syntax  string `toml:"syntax"`
+	Auto    string `toml:"auto"`
+	Native  string `toml:"native"`
+	Release string `toml:"release"`
+}
+
+// OnMissingPolicy 声明各模式/阶段在必需能力缺失时的行为。
+type OnMissingPolicy struct {
+	Basic   string `toml:"basic"`
+	Auto    string `toml:"auto"`
+	Native  string `toml:"native"`
+	Release string `toml:"release"`
+}
+
+var allowedOnMissing = map[string]bool{
+	"unknown": true, "candidate": true, "skip": true,
+	"not_applicable": true, "partial": true, "block": true,
+}
+
+var allowedFallback = map[string]bool{
+	"candidate": true, "unknown": true, "skip": true, "not_applicable": true,
 }
 
 // Preset 表示预设规则组合，对应 presets/*.toml。
@@ -341,6 +374,9 @@ func validateRule(src Source, r *Rule) error {
 	}
 	if _, err := r.Symbols(); err != nil {
 		return fmt.Errorf("字段 params.symbols 无效: %w", err)
+	}
+	if err := validateEvidencePolicy(r); err != nil {
+		return err
 	}
 	if ev := r.Evaluator(); ev != "" {
 		if src.Kind != "local" {

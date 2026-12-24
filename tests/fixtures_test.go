@@ -89,11 +89,11 @@ func prepareFixtureProject(t *testing.T, ruleID, kind string, projectRoot string
 		writeFile(t, projectRoot, "Cargo.toml", "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
 		copyTree(t, src, projectRoot)
 	case strings.HasPrefix(ruleID, "YF-DB-"):
-		writeFile(t, projectRoot, "go.mod", "module gorm.io/gorm\n\ngo 1.22\n")
+		writeFile(t, projectRoot, "go.mod", "module gorm.io/gorm\n\ngo "+currentGoSeries()+"\n")
 		writeFile(t, projectRoot, "gorm.go", gormStubSource)
 		copyTreeStripIgnore(t, src, filepath.Join(projectRoot, "service"))
 	default:
-		writeFile(t, projectRoot, "go.mod", "module example.com/demo\n\ngo 1.22\n")
+		writeFile(t, projectRoot, "go.mod", "module example.com/demo\n\ngo "+currentGoSeries()+"\n")
 		copyTreeStripIgnore(t, src, projectRoot)
 	}
 	incJSON, _ := json.Marshal(include)

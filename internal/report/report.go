@@ -18,24 +18,37 @@ import (
 	"strings"
 )
 
+// EvidenceCoverage 表示规则所需的文件覆盖摘要。
+type EvidenceCoverage struct {
+	DiscoveredFiles int `json:"discoveredFiles,omitempty"`
+	AnalyzedFiles   int `json:"analyzedFiles,omitempty"`
+	UnknownFiles    int `json:"unknownFiles,omitempty"`
+}
+
 // Coverage 表示单条规则在某个工程/目标上的覆盖状态。
 type Coverage struct {
-	ID            string           `json:"id"`
-	State         string           `json:"state"`
-	Files         int              `json:"files"`
-	Reason        string           `json:"reason,omitempty"`
-	Project       string           `json:"project,omitempty"`
-	Target        string           `json:"target,omitempty"`
-	Language      string           `json:"language,omitempty"`
-	Engine        string           `json:"engine,omitempty"`
-	Evidence      string           `json:"evidence,omitempty"`
-	Source        string           `json:"source,omitempty"`
-	ReasonCode    string           `json:"reasonCode,omitempty"`
-	Category      string           `json:"category,omitempty"`
-	Stage         string           `json:"stage,omitempty"`
-	ActiveSteps   int              `json:"activeSteps,omitempty"`
-	DeferredSteps int              `json:"deferredSteps,omitempty"`
-	Steps         []PlanStepStatus `json:"steps,omitempty"`
+	ID                  string            `json:"id"`
+	State               string            `json:"state"`
+	Files               int               `json:"files"`
+	Reason              string            `json:"reason,omitempty"`
+	Project             string            `json:"project,omitempty"`
+	Target              string            `json:"target,omitempty"`
+	Language            string            `json:"language,omitempty"`
+	Engine              string            `json:"engine,omitempty"`
+	Evidence            string            `json:"evidence,omitempty"`
+	Source              string            `json:"source,omitempty"`
+	ReasonCode          string            `json:"reasonCode,omitempty"`
+	Category            string            `json:"category,omitempty"`
+	Stage               string            `json:"stage,omitempty"`
+	ActiveSteps         int               `json:"activeSteps,omitempty"`
+	DeferredSteps       int               `json:"deferredSteps,omitempty"`
+	Steps               []PlanStepStatus  `json:"steps,omitempty"`
+	Verdict             string            `json:"verdict,omitempty"`
+	AnalysisStatus      string            `json:"analysisStatus,omitempty"`
+	RequiredEvidence    []string          `json:"requiredEvidence,omitempty"`
+	EvidenceLevel       string            `json:"evidenceLevel,omitempty"`
+	MissingCapabilities []string          `json:"missingCapabilities,omitempty"`
+	EvidenceCoverage    *EvidenceCoverage `json:"evidenceCoverage,omitempty"`
 }
 
 // PlanStepStatus 表示计划规则单步骤在当前阶段的执行状态。
@@ -62,6 +75,7 @@ type Diagnostic struct {
 	Project        string `json:"project,omitempty"`
 	Target         string `json:"target,omitempty"`
 	EvidenceSource string `json:"evidenceSource,omitempty"`
+	Verdict        string `json:"verdict,omitempty"`
 }
 
 // Summary 表示诊断与故障计数。
@@ -76,6 +90,41 @@ type Summary struct {
 	NotRun          int `json:"notRun"`
 	ExecutionFailed int `json:"executionFailed"`
 	Deferred        int `json:"deferred"`
+	Candidate       int `json:"candidate,omitempty"`
+	Unknown         int `json:"unknown,omitempty"`
+}
+
+// VerdictCounts 按规则判定状态统计数量（双状态模型之一）。
+type VerdictCounts struct {
+	Pass          int `json:"pass"`
+	Violation     int `json:"violation"`
+	Candidate     int `json:"candidate"`
+	Unknown       int `json:"unknown"`
+	NotApplicable int `json:"notApplicable"`
+	Waived        int `json:"waived"`
+}
+
+// ExecutionStatusCounts 按分析执行状态统计数量（双状态模型之一）。
+type ExecutionStatusCounts struct {
+	Complete          int `json:"complete"`
+	Partial           int `json:"partial"`
+	Unsupported       int `json:"unsupported"`
+	ToolchainMismatch int `json:"toolchainMismatch"`
+	Untrusted         int `json:"untrusted"`
+	Failed            int `json:"failed"`
+}
+
+// AnalysisStatusEntry 表示某个能力的分析执行状态与覆盖摘要。
+type AnalysisStatusEntry struct {
+	Project         string `json:"project,omitempty"`
+	Target          string `json:"target,omitempty"`
+	Language        string `json:"language,omitempty"`
+	Capability      string `json:"capability"`
+	Status          string `json:"status"`
+	DiscoveredFiles int    `json:"discoveredFiles,omitempty"`
+	AnalyzedFiles   int    `json:"analyzedFiles,omitempty"`
+	UnknownFiles    int    `json:"unknownFiles,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 // Tool 表示报告记录的检查工具版本与摘要。
@@ -180,6 +229,21 @@ type Counters struct {
 	Hits int `json:"hits"`
 }
 
+// ExecutionPolicyEvidence 记录本次执行实际生效/未生效的隔离限制。
+type ExecutionPolicyEvidence struct {
+	Network              string   `json:"network,omitempty"`
+	DependencyDownload   string   `json:"dependencyDownload,omitempty"`
+	ToolchainAutoInstall string   `json:"toolchainAutoInstall,omitempty"`
+	SourceReadonly       bool     `json:"sourceReadonly,omitempty"`
+	BuildIsolated        bool     `json:"buildIsolated,omitempty"`
+	EnvironmentInherit   string   `json:"environmentInherit,omitempty"`
+	EnvironmentAllow     []string `json:"environmentAllow,omitempty"`
+	TimeoutSeconds       int      `json:"timeoutSeconds,omitempty"`
+	MaxOutputBytes       int      `json:"maxOutputBytes,omitempty"`
+	Enforced             []string `json:"enforced,omitempty"`
+	NotEnforced          []string `json:"notEnforced,omitempty"`
+}
+
 // Execution 记录一次外部工具执行的可审计证据（不包含原始输出）。
 type Execution struct {
 	Project          string   `json:"project,omitempty"`
@@ -206,8 +270,13 @@ type Execution struct {
 	ExitCode         int      `json:"exitCode"`
 	ParseStatus      string   `json:"parseStatus"`
 	ValidDiagnostics int      `json:"validDiagnostics"`
-	FailureCode      string   `json:"failureCode,omitempty"`
-	Reason           string   `json:"reason,omitempty"`
+	FailureCode      string                   `json:"failureCode,omitempty"`
+	Reason           string                   `json:"reason,omitempty"`
+	Adapter          string                   `json:"adapter,omitempty"`
+	ContextDigests   map[string]string        `json:"contextDigests,omitempty"`
+	Capabilities     map[string]string        `json:"capabilities,omitempty"`
+	Policy           *ExecutionPolicyEvidence `json:"policy,omitempty"`
+	OutputDigest     string                   `json:"outputDigest,omitempty"`
 }
 
 // ToolchainObservation 表示工程生态与工具链解析摘要（用于终端树与 JSON）。
@@ -274,9 +343,12 @@ type Report struct {
 	Evidence        []Evidence             `json:"evidence,omitempty"`
 	Executions      []Execution            `json:"executions,omitempty"`
 	Degraded        []Degraded             `json:"degraded,omitempty"`
-	Observations    []ToolchainObservation `json:"observations,omitempty"`
-	Warnings        []ToolWarning          `json:"warnings,omitempty"`
-	Notice          string                 `json:"notice,omitempty"`
+	Observations          []ToolchainObservation `json:"observations,omitempty"`
+	Warnings              []ToolWarning          `json:"warnings,omitempty"`
+	Notice                string                 `json:"notice,omitempty"`
+	AnalysisStatus        []AnalysisStatusEntry  `json:"analysisStatus,omitempty"`
+	VerdictCounts         *VerdictCounts         `json:"verdictCounts,omitempty"`
+	ExecutionStatusCounts *ExecutionStatusCounts `json:"executionStatusCounts,omitempty"`
 }
 
 // StageCounts 按规则与步骤统计当前阶段活动/延期数量。
@@ -450,6 +522,10 @@ func (r *Report) Finalize(releaseEligible bool) {
 	r.Sort()
 	r.Summary = Summary{}
 	for _, d := range r.Diagnostics {
+		if d.Verdict == "candidate" {
+			r.Summary.Candidate++
+			continue
+		}
 		switch d.Severity {
 		case "forbid":
 			r.Summary.Forbid++
@@ -459,7 +535,13 @@ func (r *Report) Finalize(releaseEligible bool) {
 			r.Summary.Warn++
 		}
 	}
-	r.Summary.Violations = len(r.Diagnostics)
+	r.Summary.Violations = len(r.Diagnostics) - r.Summary.Candidate
+	r.VerdictCounts = nil
+	r.ExecutionStatusCounts = nil
+	verdicts := &VerdictCounts{}
+	execStatus := &ExecutionStatusCounts{}
+	hasVerdict := false
+	hasExecStatus := false
 	for i := range r.Coverage {
 		c := &r.Coverage[i]
 		category := c.Category
@@ -498,6 +580,47 @@ func (r *Report) Finalize(releaseEligible bool) {
 		case "deferred":
 			r.Summary.Deferred++
 		}
+		if c.Verdict != "" {
+			hasVerdict = true
+			switch c.Verdict {
+			case "pass":
+				verdicts.Pass++
+			case "violation":
+				verdicts.Violation++
+			case "candidate":
+				verdicts.Candidate++
+			case "unknown":
+				verdicts.Unknown++
+				r.Summary.Unknown++
+			case "not_applicable":
+				verdicts.NotApplicable++
+			case "waived":
+				verdicts.Waived++
+			}
+		}
+		if c.AnalysisStatus != "" {
+			hasExecStatus = true
+			switch c.AnalysisStatus {
+			case "complete":
+				execStatus.Complete++
+			case "partial":
+				execStatus.Partial++
+			case "unsupported":
+				execStatus.Unsupported++
+			case "toolchain_mismatch":
+				execStatus.ToolchainMismatch++
+			case "untrusted":
+				execStatus.Untrusted++
+			case "failed":
+				execStatus.Failed++
+			}
+		}
+	}
+	if hasVerdict {
+		r.VerdictCounts = verdicts
+	}
+	if hasExecStatus {
+		r.ExecutionStatusCounts = execStatus
 	}
 	r.Summary.Failures = len(r.Failures)
 	r.ReleaseEligible = releaseEligible
@@ -631,6 +754,9 @@ func (r *Report) Text() string {
 	}
 	fmt.Fprintf(&b, "退出码: %d（forbid=%d, error=%d, warn=%d, failures=%d）\n",
 		r.ExitCode, r.Summary.Forbid, r.Summary.Error, r.Summary.Warn, r.Summary.Failures)
+	if r.Summary.Candidate > 0 || r.Summary.Unknown > 0 {
+		fmt.Fprintf(&b, "双状态摘要: candidate=%d, unknown=%d\n", r.Summary.Candidate, r.Summary.Unknown)
+	}
 	if r.LockDigest != "" {
 		fmt.Fprintf(&b, "锁摘要: %s\n", r.LockDigest)
 	}
@@ -642,10 +768,14 @@ func (r *Report) Text() string {
 	}
 	b.WriteString("规则覆盖:\n")
 	for _, c := range r.Coverage {
+		verdict := ""
+		if c.Verdict != "" {
+			verdict = "，判定=" + c.Verdict
+		}
 		if c.Reason != "" {
-			fmt.Fprintf(&b, "  %s: %s，文件 %d，%s\n", c.ID, c.State, c.Files, c.Reason)
+			fmt.Fprintf(&b, "  %s: %s，文件 %d%s，%s\n", c.ID, c.State, c.Files, verdict, c.Reason)
 		} else {
-			fmt.Fprintf(&b, "  %s: %s，文件 %d\n", c.ID, c.State, c.Files)
+			fmt.Fprintf(&b, "  %s: %s，文件 %d%s\n", c.ID, c.State, c.Files, verdict)
 		}
 	}
 	if len(r.Targets) > 0 {

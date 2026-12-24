@@ -385,9 +385,14 @@ func runHTTPClient(pass *analysis.Pass, rule *catalog.Rule) {
 						}
 					}
 				case *ast.ValueSpec:
-					for _, val := range st.Values {
+					for i, val := range st.Values {
 						if call, ok := unparen(val).(*ast.CallExpr); ok && returnsHTTPResponse(info, call) {
-							responseCalls = append(responseCalls, call)
+							if i < len(st.Names) && st.Names[i].Name != "_" {
+								if obj := info.Defs[st.Names[i]]; obj != nil {
+									respVars[obj] = true
+									responseCalls = append(responseCalls, call)
+								}
+							}
 						}
 					}
 				case *ast.CallExpr:
@@ -746,9 +751,18 @@ func runDomainEntityTypes(pass *analysis.Pass, rule *catalog.Rule) {
 		// 未校验的单返回类型断言：找出逗号 ok 形式的位置集合。
 		checked := map[*ast.TypeAssertExpr]bool{}
 		ast.Inspect(file, func(n ast.Node) bool {
-			if as, ok := n.(*ast.AssignStmt); ok && len(as.Lhs) == 2 && len(as.Rhs) == 1 {
-				if ta, ok := unparen(as.Rhs[0]).(*ast.TypeAssertExpr); ok && ta.Type != nil {
-					checked[ta] = true
+			switch st := n.(type) {
+			case *ast.AssignStmt:
+				if len(st.Lhs) == 2 && len(st.Rhs) == 1 {
+					if ta, ok := unparen(st.Rhs[0]).(*ast.TypeAssertExpr); ok && ta.Type != nil {
+						checked[ta] = true
+					}
+				}
+			case *ast.ValueSpec:
+				if len(st.Names) == 2 && len(st.Values) == 1 {
+					if ta, ok := unparen(st.Values[0]).(*ast.TypeAssertExpr); ok && ta.Type != nil {
+						checked[ta] = true
+					}
 				}
 			}
 			return true
@@ -759,10 +773,6 @@ func runDomainEntityTypes(pass *analysis.Pass, rule *catalog.Rule) {
 				return true
 			}
 			if !checked[ta] {
-				// 排除用于类型切换的 x.(type)
-				if _, isTypeSwitch := ta.Type.(*ast.Ident); isTypeSwitch && ta.Type == nil {
-					return true
-				}
 				reportRule(pass, rule, ta.Pos())
 			}
 			return true
@@ -776,7 +786,15 @@ func isMapStringAny(info *types.Info, expr ast.Expr) bool {
 	if t == nil {
 		return false
 	}
-	m, ok := t.(*types.Map)
+	t = types.Unalias(t)
+	for {
+		named, ok := t.(*types.Named)
+		if !ok {
+			break
+		}
+		t = named.Underlying()
+	}
+	m, ok := t.Underlying().(*types.Map)
 	if !ok {
 		return false
 	}

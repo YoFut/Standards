@@ -12,3 +12,15 @@ positive = "fixtures/YF-C-003/hit"
 negative = "fixtures/YF-C-003/pass"
 remedy = "GCC -Werror=vla 和 AST，使用固定容量、调用方缓冲区"
 boundary = "使用固定容量或调用方缓冲区；以 GCC -Werror=vla 与 AST 联合判定"
+
+requires = ["c.native.compile_diagnostics", "c.target.context"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

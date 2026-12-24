@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-004/hit"
 negative = "fixtures/YF-RS-004/pass"
 remedy = "rustc unsafe_op_in_unsafe_fn 与 Clippy undocumented_unsafe_blocks、missing_safety_doc"
 boundary = "逐符号核验 FFI 与 unsafe 块；缺少安全依据或公开契约即违规"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

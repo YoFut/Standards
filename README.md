@@ -159,7 +159,7 @@ exclude = ["vendor/**"]
 | `yofut compatibility check|matrix` | 兼容目标矩阵探测与生成 |
 | `yofut docs generate|check` | 生成或只读核验规则参考页 |
 
-文本模式支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--width auto|N`、`--max-issues N`、`--verbose`、`--quiet`；JSON 模式始终保持单个 JSON 对象且不混入颜色或进度。完整参数见 `yofut --help` 与 [接口约定](docs/interfaces.md)。
+文本模式支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--width auto|N`、`--max-issues N`、`--verbose`、`--quiet`；TTY 动态进度显示百分比、实时耗时、当前目标/引擎与文件/包级子阶段（不使用进度条），plain/CI 输出低频阶段进度与心跳；JSON 模式始终保持单个 JSON 对象且不混入颜色或进度。完整参数见 `yofut --help` 与 [接口约定](docs/interfaces.md)。
 
 ## 在 CI 中使用
 
@@ -189,11 +189,14 @@ Windows runner 使用默认脚本 `install.ps1 -Version 0.6.3 -NoModifyPath -Ins
   - [本地规则与私有策略](docs/local-policy.md)：`.yofut` 目录、本地规则与来源隔离
 - **参考**
   - [接口约定](docs/interfaces.md)：CLI、JSON 报告、退出码、锁与证据格式
+  - [M7 语义事实与最低证据](docs/m7.md)：规则能力声明、双状态门禁、事实协议、语言适配器与执行隔离
   - [M6.3 分阶段检查迁移](docs/m6.3-migration.md)
   - [兼容矩阵与目标版本](docs/compatibility.md)
   - [规则参考页](docs/rules.generated.md)
   - [规则能力清单](docs/m6-capabilities.md)
 - **开发与验收**
+  - [M8 存量规则语义化与证据门禁](docs/m8.md)：规则证据迁移、来源分级、覆盖缺口门禁与四态回归
+  - [M8 规则证据迁移台账](docs/m8-rule-audit.md)：已声明规则与遗留规则清单
   - [开发说明](docs/development.md)、[M6.3 进度](docs/m6.3-progress.md)、[历史进度索引](docs/progress.md)
   - 打包说明见 [packaging/README.md](packaging/README.md)
 
