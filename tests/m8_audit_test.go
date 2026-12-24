@@ -83,3 +83,52 @@ func TestM8RuleEvidenceAudit(t *testing.T) {
 		t.Fatal("没有任何规则声明最低证据")
 	}
 }
+
+// engineSatisfiableBases 表示当前各引擎在某个受支持模式下可提供 complete 的能力基础名。
+var engineSatisfiableBases = map[string]map[string]bool{
+	"go.types": {
+		"syntax.ast": true, "native.compile_diagnostics": true, "call.resolved": true,
+		"receiver.type": true, "symbols.resolved": true, "constant.evaluation": true,
+	},
+	"rust.diag": {"syntax.ast": true, "native.compile_diagnostics": true},
+	"c.ast": {
+		"syntax.ast": true, "native.compile_diagnostics": true, "target.context": true,
+		"array.bound_kind": true,
+	},
+	"base.policy": {"file.exists": true, "source.production_scope": true},
+	"js.ast":      {"syntax.ast": true, "native.compile_diagnostics": true},
+}
+
+// m8PendingCapabilities 记录已声明但适配器尚未提供的待实现能力（需台账说明）。
+var m8PendingCapabilities = map[string]map[string]string{
+	"YF-BASE-005": {"dataflow.provenance": "等待 Go/跨语言局部数据流适配器提供 dataflow.provenance"},
+}
+
+// TestM8RuleRequirementsSatisfiable 确保声明的能力至少能被当前引擎或适配器在某模式下完整提供，
+// 或明确登记为待实现能力，避免规则在发布阶段永久阻断却无人发现。
+func TestM8RuleRequirementsSatisfiable(t *testing.T) {
+	cat, err := catalog.Load(standards.Assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range cat.RuleOrder {
+		r := cat.Rules[id]
+		if !r.HasRequirement() {
+			continue
+		}
+		supported := engineSatisfiableBases[r.Engine]
+		for _, capID := range r.RequiredCapabilities() {
+			_, base, ok := factsproto.ParseCapabilityID(capID)
+			if !ok {
+				t.Fatalf("规则 %s 能力标识非法: %s", id, capID)
+			}
+			if supported[base] {
+				continue
+			}
+			if reason := m8PendingCapabilities[id][base]; reason != "" {
+				continue
+			}
+			t.Fatalf("规则 %s 要求的 %s 在当前引擎 %s 无提供者，且未登记待实现能力", id, capID, r.Engine)
+		}
+	}
+}
