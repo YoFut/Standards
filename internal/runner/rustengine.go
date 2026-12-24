@@ -12,6 +12,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -68,9 +69,12 @@ func analyzeRust(ctx context.Context, root string, opt Options, matched []config
 		Engine: "rust.diag", Kind: "builtin", Level: "syntax", Source: "内置 Rust 词法与模式分析",
 		Detail: "基础语法/模式证据；完整借用、类型与跨 crate 语义依赖 Clippy",
 	})
-	for _, f := range rsFiles {
+	for idx, f := range rsFiles {
 		if isRustTestPath(f.Rel) || cfgTestModule(root, f.Rel) {
 			continue
+		}
+		if opt.analysisMode() == "basic" {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "rust.diag", Message: "内置 Rust 分析", LocalDone: idx, LocalTotal: len(rsFiles), Unit: "files"})
 		}
 		data, exists, err := safeReadRootFile(root, f.Rel)
 		if err != nil {

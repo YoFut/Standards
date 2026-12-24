@@ -159,7 +159,7 @@ exclude = ["vendor/**"]
 | `yofut compatibility check|matrix` | 兼容目标矩阵探测与生成 |
 | `yofut docs generate|check` | 生成或只读核验规则参考页 |
 
-文本模式支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--width auto|N`、`--max-issues N`、`--verbose`、`--quiet`；JSON 模式始终保持单个 JSON 对象且不混入颜色或进度。完整参数见 `yofut --help` 与 [接口约定](docs/interfaces.md)。
+文本模式支持 `--color auto|always|never`、`--progress auto|tty|plain|none`、`--group-by rule|file|kind`、`--width auto|N`、`--max-issues N`、`--verbose`、`--quiet`；TTY 动态进度显示百分比、实时耗时、当前目标/引擎与文件/包级子阶段（不使用进度条），plain/CI 输出低频阶段进度与心跳；JSON 模式始终保持单个 JSON 对象且不混入颜色或进度。完整参数见 `yofut --help` 与 [接口约定](docs/interfaces.md)。
 
 ## 在 CI 中使用
 

@@ -18,6 +18,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/compat"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -223,7 +224,9 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		Message clippyMsg `json:"message"`
 	}
 	seen := map[string]bool{}
-	for _, dir := range safeManifests {
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "rust.diag", Message: "准备 Clippy 隔离构建", LocalDone: 0, LocalTotal: len(safeManifests), Unit: "manifests"})
+	for idx, dir := range safeManifests {
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "rust.diag", Message: "准备 Clippy 隔离构建", LocalDone: idx, LocalTotal: len(safeManifests), Unit: "manifests"})
 		srcRoot := root
 		if dir != "." {
 			srcRoot = filepath.Join(root, filepath.FromSlash(dir))
@@ -239,6 +242,7 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 		}
 		args = append(args, "--")
 		args = append(args, lintArgs...)
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "rust.diag", Message: "Clippy 编译与分析", LocalDone: idx, LocalTotal: len(safeManifests), Unit: "manifests"})
 		runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 		cmd := exec.CommandContext(runCtx, tools["cargo"], args...)
 		cmd.Dir = workDir

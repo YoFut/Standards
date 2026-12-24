@@ -11,6 +11,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/factsproto"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -26,7 +27,9 @@ func enrichNativeFacts(engineName, root string, opt Options, matched []config.Fi
 	case "c.ast":
 		facts = buildCFacts(root, opt, matched, out)
 		if facts != nil && clangSemanticRequired(rules) {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: engineName, Message: "Clang AST 语义事实分析", LocalDone: 0, LocalTotal: 1, Unit: "steps"})
 			sem, ex := runClangASTAdapter(context.Background(), root, opt, matched)
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: engineName, Message: "Clang AST 语义事实分析", LocalDone: 1, LocalTotal: 1, Unit: "steps"})
 			out.Executions = append(out.Executions, ex)
 			if sem != nil {
 				facts = overlaySemanticFacts(facts, sem)
@@ -40,7 +43,9 @@ func enrichNativeFacts(engineName, root string, opt Options, matched []config.Fi
 	case "js.ast":
 		facts = buildJSFacts(root, opt, matched, out)
 		if facts != nil && tsSemanticRequired(rules) {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: engineName, Message: "TypeScript Compiler API 分析", LocalDone: 0, LocalTotal: 1, Unit: "steps"})
 			sem, ex := runTSSemanticAdapter(context.Background(), root, opt, matched)
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: engineName, Message: "TypeScript Compiler API 分析", LocalDone: 1, LocalTotal: 1, Unit: "steps"})
 			out.Executions = append(out.Executions, ex)
 			if sem != nil {
 				facts = overlaySemanticFacts(facts, sem)

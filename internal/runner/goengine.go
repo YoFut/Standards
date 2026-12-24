@@ -18,6 +18,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/factsproto"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -102,6 +103,7 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 		Tests:   true,
 		Context: ctx,
 	}
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "加载并类型检查 Go 包", LocalDone: 0, LocalTotal: 1, Unit: "steps"})
 	pkgs, err := loadGoPackages(tool.Path, cfg, patterns)
 	if err != nil {
 		addFailure("package", "", "", "加载 Go 包失败: "+truncateText(err.Error(), 400))
@@ -156,11 +158,16 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 
 	var out []rawEngineDiag
 	seenDiag := map[string]bool{}
-	baseAnalyzed := 0
+	eligible := make([]*packages.Package, 0, len(pkgs))
 	for _, p := range pkgs {
 		if !isBasePackage(p) || pkgFailed[p.ID] || p.TypesInfo == nil || p.Fset == nil || p.Types == nil {
 			continue
 		}
+		eligible = append(eligible, p)
+	}
+	emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "执行 Go 规则分析", LocalDone: 1, LocalTotal: 1 + len(eligible), Unit: "packages"})
+	baseAnalyzed := 0
+	for _, p := range eligible {
 		baseAnalyzed++
 		for _, an := range analyzers {
 			ref := analyzerRule[an.Name]
@@ -205,6 +212,7 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 				})
 			}
 		}
+		emitProgress(opt, progress.Event{Phase: "engine", Engine: "go.types", Message: "执行 Go 规则分析", LocalDone: 1 + baseAnalyzed, LocalTotal: 1 + len(eligible), Unit: "packages"})
 	}
 	if baseAnalyzed == 0 {
 		addFailure("package", "", "", "未加载到任何可分析的目标 Go 包：请确认模块 go.mod 与包解析完整")

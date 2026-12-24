@@ -86,7 +86,7 @@ exclude = ["vendor/**"]
 | yofut contract verify --manifest <相对路径> | 只读校验通用契约与黄金向量摘要，拒绝版本不符/缺证据/篡改，不自动更新预期 |
 | yofut lock --update | 显式生成锁差异，不更新业务工具链或安装包 |
 
-全局参数 --root 指定工作根，默认当前目录。--format 支持 text 和 json。文本模式新增终端交互参数：`--color auto|always|never`（默认 auto，遵循 NO_COLOR/FORCE_COLOR/TERM=dumb/CI）、`--progress auto|tty|plain|none`（默认 auto；TTY 动态 spinner，非 TTY/CI 每阶段一行；JSON 模式始终关闭）、`--group-by rule|file|kind`（默认 rule；错误/阻断先于警告）、`--width auto|N`（默认 auto 读取终端列数，CJK 宽度 2，回退 100）、`--max-issues N`（0 不截断）、`--verbose`（实时逐条诊断并取消截断）、`--quiet`（仅错误/故障与摘要）、`--no-color`/`--no-progress`。默认 rule 分组为规则级折叠（规则标题/修复只显示一次，逐条命中为紧凑定位行，长路径中间省略），file/kind 分组使用紧凑行；帮助与各文本子命令统一使用调色板，JSON 与非 TTY 默认无色。流式进度与诊断计数写 stderr，最终文本报告写 stdout；JSON 模式 stdout 仍为单个 JSON 对象且不混入 ANSI 或进度。--ci 不改变 warn 级别。退出码 0 表示所请求检查成功，可含警告；1 表示规则违反；2 表示调用、配置、锁、覆盖、工具或内部故障。优先级 2 高于 1 高于 0。示例与 CI 应调用编译后的程序验证退出码，go run 可能改变退出码。
+全局参数 --root 指定工作根，默认当前目录。--format 支持 text 和 json。文本模式新增终端交互参数：`--color auto|always|never`（默认 auto，遵循 NO_COLOR/FORCE_COLOR/TERM=dumb/CI）、`--progress auto|tty|plain|none`（默认 auto；TTY 动态行实时显示任务百分比、经过时间、当前目标/引擎与文件/包级子阶段，不使用进度条；非 TTY/CI 每阶段一行并以 10 秒心跳回显，JSON 模式始终关闭）、`--group-by rule|file|kind`（默认 rule；错误/阻断先于警告）、`--width auto|N`（默认 auto 读取终端列数，CJK 宽度 2，回退 100）、`--max-issues N`（0 不截断）、`--verbose`（实时逐条诊断并取消截断）、`--quiet`（仅错误/故障与摘要）、`--no-color`/`--no-progress`。默认 rule 分组为规则级折叠（规则标题/修复只显示一次，逐条命中为紧凑定位行，长路径中间省略），file/kind 分组使用紧凑行；帮助与各文本子命令统一使用调色板，JSON 与非 TTY 默认无色。流式进度与诊断计数写 stderr，最终文本报告写 stdout；JSON 模式 stdout 仍为单个 JSON 对象且不混入 ANSI 或进度。--ci 不改变 warn 级别。退出码 0 表示所请求检查成功，可含警告；1 表示规则违反；2 表示调用、配置、锁、覆盖、工具或内部故障。优先级 2 高于 1 高于 0。示例与 CI 应调用编译后的程序验证退出码，go run 可能改变退出码。
 
 ### JSON 报告样例
 

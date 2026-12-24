@@ -16,6 +16,7 @@ import (
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/compat"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 	"github.com/YoFut/Standards/internal/runner"
 	"github.com/YoFut/Standards/internal/workspace"
@@ -57,7 +58,16 @@ var defaultM6Excludes = []string{
 }
 
 // prepareM6Plan 构建工作区级执行计划；不执行工具，不写业务文件。
-func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, error) {
+func prepareM6Plan(root string, opt *cliOptions, singleFile string, observers ...progress.Observer) (*m6Plan, error) {
+	var observer progress.Observer
+	if len(observers) > 0 {
+		observer = observers[0]
+	}
+	notify := func(message string) {
+		if observer != nil {
+			observer.OnEvent(progress.Event{Kind: progress.KindProgress, Phase: "prepare", Message: message})
+		}
+	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("解析工作根失败: %w", err)
@@ -93,6 +103,7 @@ func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, er
 		return nil, err
 	}
 	plan.Cat = cat
+	notify("加载规则与预设完成，发现工程目标")
 
 	var disc *workspace.Result
 	if cfg == nil && singleFile != "" {
@@ -121,6 +132,9 @@ func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, er
 		}
 	}
 	plan.Discovery = disc
+	if len(disc.Targets) > 0 {
+		notify(fmt.Sprintf("发现 %d 个工程目标，解析规则与工具", len(disc.Targets)))
+	}
 
 	for _, t := range disc.Targets {
 		if opt.project != "" && t.Name != opt.project {
@@ -168,7 +182,9 @@ func prepareM6Plan(root string, opt *cliOptions, singleFile string) (*m6Plan, er
 		if opt.analysisMode == "basic" {
 			tp.ToolSelections = nil
 			tp.Resolution, tp.Capabilities = basicToolNotices(t, sel)
+			notify("准备目标 " + t.Name + " · 基础模式跳过工具探测")
 		} else {
+			notify("准备目标 " + t.Name + " · 探测工具")
 			tp.ToolSelections, tp.Resolution, tp.Capabilities, tp.PlanFailures = planTargetTools(rootAbs, t, sel, opt.analysisMode, cfg, tp.PIO)
 			if tp.PlanFailures == nil {
 				tp.PlanFailures = nil

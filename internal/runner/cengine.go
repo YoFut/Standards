@@ -15,6 +15,7 @@ import (
 
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
+	"github.com/YoFut/Standards/internal/progress"
 	"github.com/YoFut/Standards/internal/report"
 )
 
@@ -387,7 +388,9 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			nativeFailure := ""
 			nativeReason := ""
 			var execArgs, execIncludes, execMacros []string
-			for _, f := range gccFiles {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "GCC 语法检查", LocalDone: 0, LocalTotal: len(gccFiles), Unit: "files"})
+			for idx, f := range gccFiles {
+				emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "GCC 语法检查", LocalDone: idx, LocalTotal: len(gccFiles), Unit: "files"})
 				plan, planErr := buildCCompilePlan(root, f.Rel, gccPath, opt.WorkspaceRoot, opt.PIO)
 				if planErr != nil {
 					res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: planErr.Error(), ReasonCode: "config_error"})
@@ -507,7 +510,10 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 	}
 
 	// 词法/结构规则。
-	for _, f := range cFiles {
+	for idx, f := range cFiles {
+		if !gccRan {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "c.ast", Message: "内置结构分析", LocalDone: idx, LocalTotal: len(cFiles), Unit: "files"})
+		}
 		data, exists, err := safeReadRootFile(root, f.Rel)
 		if err != nil {
 			res.Failures = append(res.Failures, report.Failure{Kind: "config", Path: f.Rel, Message: err.Error()})

@@ -157,7 +157,12 @@ func analyzeGoEngine(ctx context.Context, root string, opt Options, matched []co
 	}
 	mode := opt.analysisMode()
 	started := time.Now()
-	res := analyzeGoBasic(ctx, root, goFiles, rules)
+	basicOpt := opt
+	if mode != "basic" {
+		// auto/native 的语义路径会提供细粒度进度，基础语法分析不单独推进同一引擎进度。
+		basicOpt.Observer = nil
+	}
+	res := analyzeGoBasic(ctx, root, goFiles, rules, basicOpt)
 	res.Evidence = append(res.Evidence, report.Evidence{
 		Rule: "", Engine: "go.types", Kind: "builtin", Level: "syntax", Source: "go/parser+go/ast",
 	})
@@ -322,6 +327,7 @@ func Run(ctx context.Context, opt Options) Result {
 		res.Coverage = append(res.Coverage, c)
 	}
 	var matched []config.File
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "匹配源码文件", LocalDone: 0, LocalTotal: 2, Unit: "steps"})
 	if opt.SingleFile != "" {
 		rel, relErr := config.SafeSingleFile(opt.Root, opt.SingleFile)
 		if relErr != nil {
@@ -345,10 +351,12 @@ func Run(ctx context.Context, opt Options) Result {
 		}
 	}
 
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "计算源码摘要", LocalDone: 1, LocalTotal: 2, Unit: "steps"})
 	var beforeDigests map[string]string
 	if executionPolicyFor(opt).SourceFilesystem == "readonly" {
 		beforeDigests = digestMatchedFiles(opt.Root, matched)
 	}
+	emitProgress(opt, progress.Event{Phase: "target-prep", Message: "准备分析引擎", LocalDone: 2, LocalTotal: 2, Unit: "steps"})
 	groups := map[string][]planRule{}
 	ruleByID := map[string]planRule{}
 	var base003 *planRule
@@ -625,7 +633,8 @@ func Run(ctx context.Context, opt Options) Result {
 		failGroups := map[string][]report.Failure{}
 		var failOrder []string
 		dCount, fCount := 0, 0
-		for _, pr := range factsRules {
+		for i, pr := range factsRules {
+			emitProgress(opt, progress.Event{Phase: "engine", Engine: "facts.v1", Message: "执行分析计划", LocalDone: i, LocalTotal: len(factsRules), Unit: "rules"})
 			out := runFactsRulePrepared(opt, pr, matched, shared)
 			taggedFailures := tagFailures(out.Failures, opt)
 			res.Failures = append(res.Failures, taggedFailures...)
