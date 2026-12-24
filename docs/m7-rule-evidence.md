@@ -97,3 +97,11 @@ release = "block"
 3. 缺失能力用例：工具未批准/版本不匹配/未知边/部分覆盖 → `candidate/unknown/partial/block`，不得 `pass`；
 4. 变形测试：语义等价重构结果不变；
 5. 误报/漏报统计与证据等级记录。
+## 7. M8 补充说明
+
+- 公开能力新增 `go.symbols.resolved` 等语言前缀写法；`symbols.resolved` 映射到事实字段 `resolvedSymbols`；
+- 适配器可通过 `capabilities.arrayBoundKind` 显式声明数组边界子域能力，优先于类型/常量能力的聚合推导；
+- 诊断来源分级：原生诊断与语义事实可形成确认违规，词法回退在证据完整时被抑制；规则要求语义能力时，基本语法结果同样不得确认违规；
+- 规则门禁和发布资格检查覆盖缺口：必需覆盖范围存在 `unknownFiles > 0` 时按 `coverage_gap` 处理，发布阻断；
+- `YF-BASE-003` 将 `capability_missing`/`coverage_gap` 视为分析能力边界，不产生阻断违规；发布资格仍由规则门禁和发布检查阻断；
+- 规则证据声明台账与遗留清单见 [m8-rule-audit.md](m8-rule-audit.md)。
