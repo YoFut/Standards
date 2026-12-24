@@ -103,7 +103,7 @@ func buildCCompilePlan(root, rel, gccPath, workspaceRoot string, pio *PIOInfo) (
 	if _, err := os.Stat(compiler); err != nil && !filepath.IsAbs(compiler) {
 		// 继续交给 exec 查找相对命令名。
 	}
-	args := []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
 		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	return cCompilePlan{CompilerPath: compiler, Args: args, Tool: "gcc"}, nil
 }
@@ -163,7 +163,7 @@ func planFromPlatformIO(content string) cCompilePlan {
 	if p, err := exec.LookPath(tool); err == nil {
 		return cCompilePlan{
 			CompilerPath: p,
-			Args:         []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr"},
+			Args:         []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr"},
 			Tool:         tool,
 		}
 	}
@@ -307,7 +307,8 @@ func planFromPlatformIOEnv(root string, pio *PIOInfo, env *PIOEnv, gccPath strin
 	if strings.Contains(strings.ToLower(filepath.Base(gccPath)), "g++") {
 		tool = strings.TrimSuffix(tool, "gcc") + "g++"
 	}
-	args := []string{"-fsyntax-only"}
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	args = append(args, ctx.Args...)
 	return cCompilePlan{CompilerPath: gccPath, Args: args, Tool: tool}, nil
 }
@@ -424,7 +425,7 @@ func planFromCompileDB(root, workspaceRoot string, entry compileDBEntry) (cCompi
 			return cCompilePlan{Tool: filepath.Base(compilerName), SkipReason: fmt.Sprintf("编译数据库指定工具 %s 不在批准列表", filepath.Base(compilerName))}, nil
 		}
 	}
-	args := []string{"-fsyntax-only", "-Wvla", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
+	args := []string{"-fsyntax-only", "-Wvla", "-Walloca", "-Wformat=2", "-Wformat-security", "-Wreturn-type", "-Wreturn-local-addr",
 		"-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"}
 	args = append(args, filtered...)
 	return cCompilePlan{CompilerPath: compilerPath, Args: args, Tool: toolName}, nil

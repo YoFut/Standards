@@ -107,6 +107,7 @@ type Capabilities struct {
 	ResolvedCalls      string `json:"resolvedCalls,omitempty"`
 	CallGraph          string `json:"callGraph,omitempty"`
 	ConstantEvaluation string `json:"constantEvaluation,omitempty"`
+	ArrayBoundKind     string `json:"arrayBoundKind,omitempty"`
 	Dataflow           string `json:"dataflow,omitempty"`
 }
 
@@ -466,6 +467,7 @@ func (c *Capabilities) validate(add func(string, ...any)) {
 	check("resolvedCalls", c.ResolvedCalls)
 	check("callGraph", c.CallGraph)
 	check("constantEvaluation", c.ConstantEvaluation)
+	check("arrayBoundKind", c.ArrayBoundKind)
 	check("dataflow", c.Dataflow)
 }
 

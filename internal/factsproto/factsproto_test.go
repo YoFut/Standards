@@ -112,7 +112,7 @@ func TestCapabilityParsingAndLookup(t *testing.T) {
 	for _, id := range []string{
 		"rust.call.resolved", "go.receiver.type", "cpp.array.bound_kind",
 		"cpp.constant_evaluation", "cpp.target_context", "source.production_scope",
-		"call.graph", "dataflow.provenance", "evidence.bound", "cp.target.context",
+		"call.graph", "dataflow.provenance", "evidence.bound", "go.symbols.resolved", "cp.target.context",
 	} {
 		err := ValidateCapabilityID(id)
 		if id == "cp.target.context" {
@@ -142,6 +142,23 @@ func TestCapabilityParsingAndLookup(t *testing.T) {
 	status, _ = CapabilityStatusFor("go.call.resolved", f, false)
 	if Complete(status) {
 		t.Fatalf("语言不匹配不应完整: %s", status)
+	}
+	// 适配器显式声明数组边界子域能力时优先于聚合推导。
+	f.Capabilities.ArrayBoundKind = "complete"
+	status, _ = CapabilityStatusFor("cpp.array.bound_kind", f, false)
+	if !Complete(status) {
+		t.Fatalf("显式 array.bound_kind 声明应生效: %s", status)
+	}
+	// 符号解析能力可声明且映射到事实能力字段。
+	goFacts := New("go")
+	goFacts.Adapter = Adapter{Name: "go", Version: "1", Protocol: ProtocolName}
+	goFacts.Toolchain = Toolchain{Name: "go", Digest: testDigest}
+	goFacts.Context = Context{Root: ".", GOOS: "linux", GOARCH: "amd64"}
+	goFacts.Capabilities = Capabilities{ResolvedSymbols: "complete"}
+	goFacts.Coverage = Coverage{DiscoveredFiles: 1, AnalyzedFiles: 1}
+	status, _ = CapabilityStatusFor("go.symbols.resolved", goFacts, false)
+	if !Complete(status) {
+		t.Fatalf("go.symbols.resolved 应完整: %s", status)
 	}
 }
 

@@ -293,8 +293,10 @@ func runClangASTAdapter(ctx context.Context, root string, opt Options, matched [
 		UnknownReasons: reasons,
 	}
 	syntax := string(factsproto.StatusPartial)
-	if analyzed > 0 {
+	arrayBound := string(factsproto.StatusPartial)
+	if analyzed > 0 && unknown == 0 {
 		syntax = string(factsproto.StatusComplete)
+		arrayBound = string(factsproto.StatusComplete)
 	}
 	typeStatus := string(factsproto.StatusPartial)
 	if analyzed == 0 {
@@ -313,6 +315,7 @@ func runClangASTAdapter(ctx context.Context, root string, opt Options, matched [
 		ResolvedCalls:      string(factsproto.StatusUnavailable),
 		CallGraph:          string(factsproto.StatusUnavailable),
 		ConstantEvaluation: constEval,
+		ArrayBoundKind:     arrayBound,
 		Dataflow:           string(factsproto.StatusUnavailable),
 	}
 	if parseFailed || unknown > 0 {

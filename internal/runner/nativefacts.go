@@ -302,10 +302,10 @@ func buildCFacts(root string, opt Options, matched []config.File, out *engineRes
 	cCount := fileCountByExt(matched, ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".hh")
 	gccTU := fileCountByExt(matched, ".c", ".cc", ".cpp", ".cxx")
 	ran, ok, failed := nativeRunState(out, "syntax")
+	// GCC 只提供原生诊断与目标上下文；规则可用的 AST/数组边界事实来自 Clang 等适配器。
 	syntax := string(factsproto.StatusPartial)
 	native := string(factsproto.StatusUnavailable)
 	if ok {
-		syntax = string(factsproto.StatusComplete)
 		native = string(factsproto.StatusComplete)
 	} else if failed {
 		native = string(factsproto.StatusFailed)

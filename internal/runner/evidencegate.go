@@ -3,6 +3,7 @@
 package runner
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -14,7 +15,7 @@ import (
 
 const (
 	capTypeInformation = factsproto.CapReceiverType
-	capResolvedSymbols = "symbols.resolved"
+	capResolvedSymbols = factsproto.CapResolvedSymbols
 	capResolvedCalls   = factsproto.CapCallResolved
 	capDataflow        = factsproto.CapDataflowProvenance
 )
@@ -105,7 +106,7 @@ func evidenceFromEngine(engine string, opt Options, out engineResult) engineEvid
 		for _, id := range []string{
 			factsproto.CapNativeCompileDiagnostics, capTypeInformation,
 			capResolvedSymbols, capResolvedCalls,
-			factsproto.CapCallGraph, factsproto.CapConstantEvaluation, capDataflow,
+			factsproto.CapCallGraph, factsproto.CapConstantEvaluation, factsproto.CapArrayBoundKind, capDataflow,
 		} {
 			if _, ok := ev.Caps[id]; !ok {
 				set(id, string(factsproto.StatusUnavailable))
@@ -229,6 +230,9 @@ func evidenceFromEngine(engine string, opt Options, out engineResult) engineEvid
 		set(capResolvedCalls, cs(f.Capabilities.ResolvedCalls))
 		set(factsproto.CapConstantEvaluation, cs(f.Capabilities.ConstantEvaluation))
 		set(factsproto.CapCallGraph, cs(f.Capabilities.CallGraph))
+		if f.Capabilities.ArrayBoundKind != "" {
+			set(factsproto.CapArrayBoundKind, cs(f.Capabilities.ArrayBoundKind))
+		}
 		set(capDataflow, cs(f.Capabilities.Dataflow))
 		if f.Context.Target != "" || (f.Context.GOOS != "" && f.Context.GOARCH != "") {
 			set(factsproto.CapTargetContext, string(factsproto.StatusComplete))
@@ -270,6 +274,26 @@ func analysisFromFailureCode(code string) string {
 	}
 }
 
+// ruleRequiresSemanticEvidence 判断规则是否声明了超出语法/文件事实的最低证据。
+func ruleRequiresSemanticEvidence(r *catalog.Rule) bool {
+	if r == nil {
+		return false
+	}
+	for _, id := range r.RequiredCapabilities() {
+		_, base, ok := factsproto.ParseCapabilityID(id)
+		if !ok {
+			continue
+		}
+		switch base {
+		case factsproto.CapSyntaxAST, factsproto.CapFileExists, factsproto.CapSourceProductionScope:
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 // capabilityStatusFromEvidence 解析规则能力在引擎证据下的状态。
 func capabilityStatusFromEvidence(capID string, ev engineEvidence) (string, string) {
 	lang, base, ok := factsproto.ParseCapabilityID(capID)
@@ -289,6 +313,9 @@ func capabilityStatusFromEvidence(capID string, ev engineEvidence) (string, stri
 		return string(factsproto.StatusUnavailable), "引擎不覆盖语言 " + lang
 	}
 	if base == factsproto.CapArrayBoundKind {
+		if st, ok := ev.Caps[factsproto.CapArrayBoundKind]; ok && strings.TrimSpace(st) != "" {
+			return factsproto.NormalizeStatus(st), "引擎数组边界事实能力状态"
+		}
 		typeStatus := factsproto.NormalizeStatus(ev.Caps[factsproto.CapReceiverType])
 		constStatus := factsproto.NormalizeStatus(ev.Caps[factsproto.CapConstantEvaluation])
 		return factsproto.WeakestStatus(typeStatus, constStatus), "引擎能力状态 array.bound_kind"
@@ -365,19 +392,31 @@ func evaluateRuleGate(r *catalog.Rule, ev engineEvidence, mode, stage string, ha
 	}
 	g.Missing = missing
 	g.Status = weakest
-	if len(missing) == 0 {
+	coverageGap := len(missing) == 0 && ev.Coverage != nil && ev.Coverage.UnknownFiles > 0
+	if coverageGap {
+		g.Missing = append(g.Missing, fmt.Sprintf("coverage(unknownFiles=%d)", ev.Coverage.UnknownFiles))
+		g.Status = string(factsproto.StatusPartial)
+	}
+	if len(missing) == 0 && !coverageGap {
 		g.AnalysisStatus = "complete"
 		g.EvidenceLevel = "complete"
 		return g
 	}
 	g.AnalysisStatus = statusToAnalysisStatus(weakest)
+	if coverageGap {
+		g.AnalysisStatus = "partial"
+	}
 	if ev.AnalysisState != "" && ev.AnalysisState != "complete" {
 		g.AnalysisStatus = ev.AnalysisState
 	}
 	g.Action = r.OnMissingFor(mode, stage)
 	fallback := r.FallbackFor(mode, stage)
 	g.ReasonCode = "capability_missing"
-	g.Reason = "缺少必需能力: " + strings.Join(missing, "、") + "（分析状态=" + g.AnalysisStatus + "）"
+	g.Reason = "缺少必需能力: " + strings.Join(g.Missing, "、") + "（分析状态=" + g.AnalysisStatus + "）"
+	if coverageGap {
+		g.ReasonCode = "coverage_gap"
+		g.Reason = fmt.Sprintf("必需覆盖范围内存在 %d 个未分析文件（分析状态=%s）", ev.Coverage.UnknownFiles, g.AnalysisStatus)
+	}
 	switch g.Action {
 	case "block":
 		g.Block = true
@@ -513,7 +552,7 @@ func gateForFactsOutcome(r *catalog.Rule, caps map[string]string, hasEvidence bo
 	for _, id := range []string{
 		factsproto.CapNativeCompileDiagnostics, capTypeInformation,
 		capResolvedSymbols, capResolvedCalls,
-		factsproto.CapCallGraph, factsproto.CapConstantEvaluation,
+		factsproto.CapCallGraph, factsproto.CapConstantEvaluation, factsproto.CapArrayBoundKind,
 		capDataflow, factsproto.CapTargetContext,
 	} {
 		if _, ok := ev.Caps[id]; !ok {

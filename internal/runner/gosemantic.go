@@ -944,6 +944,7 @@ func factsCapabilityMap(f *factsproto.Facts) map[string]string {
 		{"resolvedCalls", f.Capabilities.ResolvedCalls},
 		{"callGraph", f.Capabilities.CallGraph},
 		{"constantEvaluation", f.Capabilities.ConstantEvaluation},
+		{"arrayBoundKind", f.Capabilities.ArrayBoundKind},
 		{"dataflow", f.Capabilities.Dataflow},
 	}
 	out := map[string]string{}

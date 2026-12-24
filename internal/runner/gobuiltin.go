@@ -108,7 +108,7 @@ func analyzeGoBasicFile(gd *goBasicContext, fset *token.FileSet, file *ast.File,
 			return
 		}
 		gd.seen[key] = true
-		gd.res.Diags = append(gd.res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol})
+		gd.res.Diags = append(gd.res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol, Origin: diagOriginSyntax})
 	}
 	// 预扫描本地函数是否返回 error。
 	for _, decl := range file.Decls {

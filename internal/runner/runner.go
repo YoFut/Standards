@@ -489,6 +489,15 @@ func Run(ctx context.Context, opt Options) Result {
 			if gate.Verdict == "unknown" || gate.Verdict == "not_applicable" {
 				continue
 			}
+			// 证据完整时，低层回退不得把同名/近似模式升级为确认违规：
+			// 词法回退始终抑制；词法/语法级结果在规则要求类型/调用等语义能力时同样抑制。
+			if pr.Rule.HasRequirement() && gate.Verdict == "" {
+				lowLevel := rd.Origin == diagOriginLexicalFallback ||
+					(rd.Origin == diagOriginSyntax && ruleRequiresSemanticEvidence(pr.Rule))
+				if lowLevel {
+					continue
+				}
+			}
 			key := rd.RuleID + "|" + rd.Path + "|" + itoa(rd.Line) + "|" + itoa(rd.Column) + "|" + rd.Symbol
 			if seenDiag[key] {
 				continue

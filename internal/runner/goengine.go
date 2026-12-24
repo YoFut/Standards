@@ -21,6 +21,14 @@ import (
 	"github.com/YoFut/Standards/internal/report"
 )
 
+// 诊断来源分级：只有原生诊断与语义事实可形成确认违规，词法回退只能作为候选。
+const (
+	diagOriginNative          = "native-diagnostic"
+	diagOriginSemantic        = "semantic-fact"
+	diagOriginSyntax          = "syntax-ast"
+	diagOriginLexicalFallback = "lexical-fallback"
+)
+
 // rawEngineDiag 表示尚未映射到报告模型的引擎诊断。
 type rawEngineDiag struct {
 	RuleID  string
@@ -29,6 +37,7 @@ type rawEngineDiag struct {
 	Column  int
 	Symbol  string
 	Verdict string
+	Origin  string
 }
 
 // analyzeGo 对 matchedGo 中的生产 Go 文件加载包并执行已选规则分析器。
@@ -191,6 +200,7 @@ func analyzeGoAt(ctx context.Context, root string, matchedGo []config.File, rule
 					Line:   tpos.Line,
 					Column: tpos.Column,
 					Symbol: symbol,
+					Origin: diagOriginSemantic,
 				})
 			}
 		}

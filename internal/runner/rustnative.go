@@ -341,19 +341,8 @@ func runRustNative(ctx context.Context, root string, opt Options, res engineResu
 			if seen[key] {
 				continue
 			}
-			// 与基础语法级结果按规则、路径与行合并，避免同一问题跨证据重复计数。
-			dupBasic := false
-			for _, existing := range res.Diags {
-				if existing.RuleID == pr.Rule.ID && existing.Path == rel && existing.Line == span.LineStart {
-					dupBasic = true
-					break
-				}
-			}
-			if dupBasic {
-				continue
-			}
 			seen[key] = true
-			res.Diags = append(res.Diags, rawEngineDiag{RuleID: pr.Rule.ID, Path: rel, Line: span.LineStart, Column: span.ColumnStart})
+			res.Diags = append(res.Diags, rawEngineDiag{RuleID: pr.Rule.ID, Path: rel, Line: span.LineStart, Column: span.ColumnStart, Origin: diagOriginNative})
 			runAdded++
 		}
 		if scanErr := scanner.Err(); scanErr != nil {

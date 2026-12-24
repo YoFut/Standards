@@ -11,6 +11,7 @@ import (
 	"github.com/YoFut/Standards/internal/catalog"
 	"github.com/YoFut/Standards/internal/config"
 	"github.com/YoFut/Standards/internal/factsproto"
+	"github.com/YoFut/Standards/internal/report"
 )
 
 func writeGateFixture(t *testing.T) string {
@@ -135,5 +136,31 @@ func TestGateRequiresAnyAndAutoPartial(t *testing.T) {
 	g = evaluateRuleGate(rule, engineEvidence{Languages: []string{"go"}, Caps: map[string]string{}}, "auto", "release", false)
 	if !g.Block || g.Verdict != "unknown" {
 		t.Fatalf("release 默认应阻断: %+v", g)
+	}
+}
+
+// 覆盖缺口与能力缺失同等阻止发布资格。
+func TestGateCoverageGapBlocksRelease(t *testing.T) {
+	rule := &catalog.Rule{
+		Requires:  []string{"go.call.resolved"},
+		OnMissing: catalog.OnMissingPolicy{Basic: "candidate", Auto: "partial", Release: "block"},
+		Fallback:  catalog.FallbackPolicy{Default: "candidate"},
+	}
+	ev := engineEvidence{
+		Languages: []string{"go"},
+		Caps:      map[string]string{factsproto.CapCallResolved: "complete"},
+		Coverage:  &report.EvidenceCoverage{DiscoveredFiles: 2, AnalyzedFiles: 1, UnknownFiles: 1},
+	}
+	g := evaluateRuleGate(rule, ev, "auto", "release", false)
+	if !g.Block || g.Verdict != "unknown" || g.ReasonCode != "coverage_gap" {
+		t.Fatalf("覆盖缺口应阻断发布: %+v", g)
+	}
+	if len(g.Missing) == 0 || g.AnalysisStatus != "partial" {
+		t.Fatalf("覆盖缺口应记录缺失项与部分状态: %+v", g)
+	}
+	ev.Coverage = &report.EvidenceCoverage{DiscoveredFiles: 2, AnalyzedFiles: 2}
+	g = evaluateRuleGate(rule, ev, "auto", "release", false)
+	if g.Verdict != "" || g.AnalysisStatus != "complete" || g.Block {
+		t.Fatalf("覆盖完整时能力应满足: %+v", g)
 	}
 }

@@ -55,7 +55,7 @@ func analyzeRust(ctx context.Context, root string, opt Options, matched []config
 			return
 		}
 		seen[key] = true
-		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol})
+		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Symbol: symbol, Origin: diagOriginLexicalFallback})
 	}
 	rsFiles := make([]config.File, 0)
 	for _, f := range matched {

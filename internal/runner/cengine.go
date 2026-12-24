@@ -201,13 +201,28 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 		byCheck[pr.Rule.Check] = pr
 	}
 	cSeen := map[string]bool{}
+	cIndex := map[string]int{}
 	add := func(ruleID, rel string, line, col int) {
 		key := ruleID + "|" + rel + "|" + itoa(line)
 		if cSeen[key] {
 			return
 		}
 		cSeen[key] = true
-		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col})
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginLexicalFallback})
+	}
+	addNative := func(ruleID, rel string, line, col int) {
+		key := ruleID + "|" + rel + "|" + itoa(line)
+		diag := rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginNative}
+		if idx, ok := cIndex[key]; ok {
+			if res.Diags[idx].Origin != diagOriginNative {
+				res.Diags[idx] = diag
+			}
+			return
+		}
+		cSeen[key] = true
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, diag)
 	}
 	need := func(check string) (planRule, bool) {
 		pr, ok := byCheck[check]
@@ -361,17 +376,17 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				nativeValid += len(diags)
 				for _, d := range diags {
 					switch {
-					case d.option == "-Wvla":
+					case d.option == "-Wvla" || d.option == "-Walloca":
 						if ok3 {
-							add(ruleC3.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC3.Rule.ID, d.path, d.line, d.col)
 						}
 					case strings.HasPrefix(d.option, "-Wformat") || d.option == "-Wreturn-type" || d.option == "-Wreturn-local-addr":
 						if ok4 {
-							add(ruleC4.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC4.Rule.ID, d.path, d.line, d.col)
 						}
 					case d.option == "-Wconversion" || d.option == "-Wsign-conversion" || d.option == "-Wdouble-promotion":
 						if ok5 {
-							add(ruleC5.Rule.ID, d.path, d.line, d.col)
+							addNative(ruleC5.Rule.ID, d.path, d.line, d.col)
 						}
 					}
 				}

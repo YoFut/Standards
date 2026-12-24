@@ -12,6 +12,7 @@ const (
 	CapNativeCompileDiagnostics = "native.compile_diagnostics"
 	CapCallResolved             = "call.resolved"
 	CapReceiverType             = "receiver.type"
+	CapResolvedSymbols          = "symbols.resolved"
 	CapConstantEvaluation       = "constant.evaluation"
 	CapArrayBoundKind           = "array.bound_kind"
 	CapTargetContext            = "target.context"
@@ -32,6 +33,8 @@ var canonicalBases = map[string]string{
 	"call_resolved":              CapCallResolved,
 	"receiver.type":              CapReceiverType,
 	"receiver_type":              CapReceiverType,
+	"symbols.resolved":           CapResolvedSymbols,
+	"symbols_resolved":           CapResolvedSymbols,
 	"constant.evaluation":        CapConstantEvaluation,
 	"constant_evaluation":        CapConstantEvaluation,
 	"array.bound_kind":           CapArrayBoundKind,
@@ -188,9 +191,14 @@ func CapabilityStatusFor(capID string, facts *Facts, hasEvidence bool) (string, 
 		return NormalizeStatus(facts.Capabilities.ResolvedCalls), "调用目标解析能力状态"
 	case CapReceiverType:
 		return NormalizeStatus(facts.Capabilities.TypeInformation), "类型信息能力状态"
+	case CapResolvedSymbols:
+		return NormalizeStatus(facts.Capabilities.ResolvedSymbols), "符号解析能力状态"
 	case CapConstantEvaluation:
 		return NormalizeStatus(facts.Capabilities.ConstantEvaluation), "常量求值能力状态"
 	case CapArrayBoundKind:
+		if strings.TrimSpace(facts.Capabilities.ArrayBoundKind) != "" {
+			return NormalizeStatus(facts.Capabilities.ArrayBoundKind), "数组边界事实能力状态"
+		}
 		typeStatus := NormalizeStatus(facts.Capabilities.TypeInformation)
 		constStatus := NormalizeStatus(facts.Capabilities.ConstantEvaluation)
 		s := WeakestStatus(typeStatus, constStatus)

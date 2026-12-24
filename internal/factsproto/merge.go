@@ -53,6 +53,7 @@ func Merge(base, extra *Facts) (*Facts, []Issue) {
 		out.Capabilities.ResolvedSymbols = degrade(out.Capabilities.ResolvedSymbols)
 		out.Capabilities.ResolvedCalls = degrade(out.Capabilities.ResolvedCalls)
 		out.Capabilities.ConstantEvaluation = degrade(out.Capabilities.ConstantEvaluation)
+		out.Capabilities.ArrayBoundKind = degrade(out.Capabilities.ArrayBoundKind)
 		out.Capabilities.CallGraph = degrade(out.Capabilities.CallGraph)
 		out.Capabilities.Dataflow = degrade(out.Capabilities.Dataflow)
 	}
@@ -187,6 +188,7 @@ func mergeCapabilities(a, b Capabilities) Capabilities {
 		ResolvedCalls:      combine(a.ResolvedCalls, b.ResolvedCalls),
 		CallGraph:          combine(a.CallGraph, b.CallGraph),
 		ConstantEvaluation: combine(a.ConstantEvaluation, b.ConstantEvaluation),
+		ArrayBoundKind:     combine(a.ArrayBoundKind, b.ArrayBoundKind),
 		Dataflow:           combine(a.Dataflow, b.Dataflow),
 	}
 }

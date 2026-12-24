@@ -429,6 +429,9 @@ func runCheckM6(opt *cliOptions, modeType string, rest []string, stdout, stderr 
 			if c.Verdict == "unknown" || c.Verdict == "candidate" {
 				eligible = false
 			}
+			if c.EvidenceCoverage != nil && c.EvidenceCoverage.UnknownFiles > 0 {
+				eligible = false
+			}
 		}
 		if lock != nil && lock.Schema == config.LockSchemaVersionM6 && lock.Strategy != "exact" {
 			eligible = false
