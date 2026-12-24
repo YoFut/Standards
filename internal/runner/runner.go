@@ -633,8 +633,7 @@ func Run(ctx context.Context, opt Options) Result {
 		failGroups := map[string][]report.Failure{}
 		var failOrder []string
 		dCount, fCount := 0, 0
-		for i, pr := range factsRules {
-			emitProgress(opt, progress.Event{Phase: "engine", Engine: "facts.v1", Message: "执行分析计划", LocalDone: i, LocalTotal: len(factsRules), Unit: "rules"})
+		for _, pr := range factsRules {
 			out := runFactsRulePrepared(opt, pr, matched, shared)
 			taggedFailures := tagFailures(out.Failures, opt)
 			res.Failures = append(res.Failures, taggedFailures...)

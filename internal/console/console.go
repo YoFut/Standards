@@ -500,12 +500,8 @@ func (r *Renderer) writePlainProgressLocked(ev progress.Event) {
 		key += "|" + ev.Message
 	}
 	first := key != r.plainLastLabel
-	if !first {
-		if ev.Total <= 0 || ev.Done < ev.Total {
-			if now.Sub(r.plainLastAt) < 10*time.Second && pct < r.plainLastPct+10 {
-				return
-			}
-		}
+	if !first && now.Sub(r.plainLastAt) < 10*time.Second {
+		return
 	}
 	r.plainLastLabel = key
 	r.plainLastAt = now
