@@ -195,6 +195,8 @@ Windows runner 使用默认脚本 `install.ps1 -Version 0.6.3 -NoModifyPath -Ins
   - [规则参考页](docs/rules.generated.md)
   - [规则能力清单](docs/m6-capabilities.md)
 - **开发与验收**
+  - [M8 存量规则语义化与证据门禁](docs/m8.md)：规则证据迁移、来源分级、覆盖缺口门禁与四态回归
+  - [M8 规则证据迁移台账](docs/m8-rule-audit.md)：已声明规则与遗留规则清单
   - [开发说明](docs/development.md)、[M6.3 进度](docs/m6.3-progress.md)、[历史进度索引](docs/progress.md)
   - 打包说明见 [packaging/README.md](packaging/README.md)
 
