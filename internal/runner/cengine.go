@@ -143,6 +143,38 @@ func lexC(src []byte) []cToken {
 	return out
 }
 
+// cConstantIdents 收集文件内宏/枚举/const 声明的编译期常量名，避免基础模式把定长数组误判为 VLA。
+func cConstantIdents(src []byte) map[string]bool {
+	out := map[string]bool{}
+	constRe := regexp.MustCompile(`\b(?:const|constexpr)\b[^;=]*\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*[^;]+;`)
+	enumItemRe := regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:0[xX][0-9A-Fa-f]+|[0-9]+)`)
+	for _, m := range constRe.FindAllStringSubmatch(string(src), -1) {
+		out[m[1]] = true
+	}
+	for _, m := range enumItemRe.FindAllStringSubmatch(string(src), -1) {
+		out[m[1]] = true
+	}
+	for _, line := range strings.Split(string(src), "\n") {
+		trim := strings.TrimSpace(line)
+		if !strings.HasPrefix(trim, "#define") {
+			continue
+		}
+		fields := strings.Fields(trim)
+		if len(fields) < 3 {
+			continue
+		}
+		name := fields[1]
+		if idx := strings.IndexByte(name, '('); idx > 0 {
+			continue
+		}
+		val := fields[2]
+		if regexp.MustCompile(`^(?:0[xX][0-9A-Fa-f]+|[0-9]+)[uUlL]*$`).MatchString(val) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
 // cDeclaredFuncs 返回文件中本地声明的函数与宏名，用于区分标准库同名用户函数。
 func cDeclaredFuncs(src []byte, toks []cToken) map[string]bool {
 	out := map[string]bool{}
@@ -210,6 +242,15 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 		cSeen[key] = true
 		cIndex[key] = len(res.Diags)
 		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginLexicalFallback})
+	}
+	addStructural := func(ruleID, rel string, line, col int) {
+		key := ruleID + "|" + rel + "|" + itoa(line)
+		if cSeen[key] {
+			return
+		}
+		cSeen[key] = true
+		cIndex[key] = len(res.Diags)
+		res.Diags = append(res.Diags, rawEngineDiag{RuleID: ruleID, Path: rel, Line: line, Column: col, Origin: diagOriginStructural})
 	}
 	addNative := func(ruleID, rel string, line, col int) {
 		key := ruleID + "|" + rel + "|" + itoa(line)
@@ -493,11 +534,13 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 				add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 			}
 		}
-		// C003 alloca 调用。
+		// C003 alloca 调用（含编译器内建名；仅结构化调用名匹配，确认受门禁约束）。
 		if pr, ok := need("c.dynamic-stack"); ok {
 			for i := 0; i+1 < len(toks); i++ {
-				if toks[i].Kind == "ident" && toks[i].Lit == "alloca" && toks[i+1].Lit == "(" && !isMemberAccess(toks, i) && !declared["alloca"] {
-					add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
+				name := toks[i].Lit
+				if toks[i].Kind == "ident" && (name == "alloca" || name == "__builtin_alloca" || name == "__builtin_alloca_with_align") &&
+					toks[i+1].Lit == "(" && !isMemberAccess(toks, i) && !declared[name] {
+					addStructural(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 				}
 			}
 		}
@@ -558,12 +601,14 @@ func analyzeC(ctx context.Context, root string, opt Options, matched []config.Fi
 			}
 		}
 		if !gccRan {
-			// 基础模式 C003：动态变长数组声明。
+			// 基础模式 C003：动态变长数组声明（跳过已知编译期常量名）。
 			if pr, ok := need("c.dynamic-stack"); ok {
 				typeW := map[string]bool{"int": true, "char": true, "short": true, "long": true, "float": true, "double": true, "unsigned": true, "signed": true, "size_t": true, "uint8_t": true, "uint16_t": true, "uint32_t": true, "int8_t": true, "int16_t": true, "int32_t": true}
+				constants := cConstantIdents(data)
 				for i := 0; i+4 < len(toks); i++ {
 					if toks[i].Kind == "ident" && typeW[toks[i].Lit] &&
-						toks[i+1].Kind == "ident" && toks[i+2].Lit == "[" && toks[i+3].Kind == "ident" && toks[i+4].Lit == "]" {
+						toks[i+1].Kind == "ident" && toks[i+2].Lit == "[" && toks[i+3].Kind == "ident" && toks[i+4].Lit == "]" &&
+						!constants[toks[i+3].Lit] {
 						add(pr.Rule.ID, f.Rel, toks[i].Line, toks[i].Col)
 					}
 				}

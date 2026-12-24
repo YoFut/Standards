@@ -26,6 +26,7 @@ const (
 	diagOriginNative          = "native-diagnostic"
 	diagOriginSemantic        = "semantic-fact"
 	diagOriginSyntax          = "syntax-ast"
+	diagOriginStructural      = "structural-fact"
 	diagOriginLexicalFallback = "lexical-fallback"
 )
 

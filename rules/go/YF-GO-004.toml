@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-004/hit"
 negative = "fixtures/YF-GO-004/pass"
 remedy = "类型识别、noctx、bodyclose，统一客户端限制超时和响应体"
 boundary = "按类型解析识别调用，统一客户端与响应体处理另行验证"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

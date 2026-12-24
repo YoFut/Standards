@@ -274,7 +274,7 @@ func analysisFromFailureCode(code string) string {
 	}
 }
 
-// ruleRequiresSemanticEvidence 判断规则是否声明了超出语法/文件事实的最低证据。
+// ruleRequiresSemanticEvidence 判断规则是否声明了需要类型/调用/常量等语义事实的最低证据。
 func ruleRequiresSemanticEvidence(r *catalog.Rule) bool {
 	if r == nil {
 		return false
@@ -285,9 +285,9 @@ func ruleRequiresSemanticEvidence(r *catalog.Rule) bool {
 			continue
 		}
 		switch base {
-		case factsproto.CapSyntaxAST, factsproto.CapFileExists, factsproto.CapSourceProductionScope:
-			continue
-		default:
+		case factsproto.CapCallResolved, factsproto.CapReceiverType, factsproto.CapResolvedSymbols,
+			factsproto.CapConstantEvaluation, factsproto.CapArrayBoundKind,
+			factsproto.CapCallGraph, factsproto.CapDataflowProvenance:
 			return true
 		}
 	}

@@ -617,7 +617,8 @@ func normalizeStageOpt(stage string) string {
 // semanticBoundaryCode 判断是否为分析能力边界类原因码（非引擎异常/配置错误）。
 func semanticBoundaryCode(code string) bool {
 	switch code {
-	case "unknown_edges", "unknown_edges_partial", "guard_unproven", "isr_unresolved", "isr_no_entry":
+	case "unknown_edges", "unknown_edges_partial", "guard_unproven", "isr_unresolved", "isr_no_entry",
+		"capability_missing", "coverage_gap":
 		return true
 	}
 	return false

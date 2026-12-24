@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-007/hit"
 negative = "fixtures/YF-GO-007/pass"
 remedy = "go/types 检查，使用 DTO、明确业务 ID 类型及受检转换"
 boundary = "按 go/types 解析类型；DTO、业务 ID 类型与受检转换分别校验"
+
+requires = ["go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"
