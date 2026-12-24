@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-002/hit"
 negative = "fixtures/YF-RS-002/pass"
 remedy = "Clippy 对应限制项。返回协议错误，测试断言与唯一 panic_handler 单独处理"
 boundary = "测试断言与唯一 panic_handler 单独处理"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

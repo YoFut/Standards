@@ -12,3 +12,5 @@ positive = "fixtures/YF-BASE-003/hit"
 negative = "fixtures/YF-BASE-003/pass"
 remedy = "逐项核验有效检查清单及报告"
 boundary = "明确区分未配置、未运行与已通过；任何尚未实现的强制检查都不得报告为通过"
+
+requires = ["file.exists"]

@@ -12,3 +12,15 @@ positive = "fixtures/YF-DB-005/hit"
 negative = "fixtures/YF-DB-005/pass"
 remedy = "处理零行冲突、异常多行与写入错误"
 boundary = "必须处理零行冲突、异常多行与写入错误"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

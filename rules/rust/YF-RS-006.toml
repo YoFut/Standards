@@ -12,3 +12,15 @@ positive = "fixtures/YF-RS-006/hit"
 negative = "fixtures/YF-RS-006/pass"
 remedy = "Clippy indexing_slicing。优先 get、先验长度证明"
 boundary = "优先 get 或先验长度证明；W 级不得被 -D warnings 意外升级"
+
+requires = ["rust.native.compile_diagnostics", "rust.syntax.ast"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

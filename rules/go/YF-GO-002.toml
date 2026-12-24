@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-002/hit"
 negative = "fixtures/YF-GO-002/pass"
 remedy = "errcheck 检查空白赋值，GORM 单独识别 .Error。显式处理或有理由的清理例外"
 boundary = "显式处理或有理由的清理例外；GORM 的 .Error 单独识别"
+
+requires = ["go.call.resolved"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

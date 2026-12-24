@@ -12,3 +12,5 @@ positive = "fixtures/YF-BASE-001/hit"
 negative = "fixtures/YF-BASE-001/pass"
 remedy = "校验清单及内容摘要，走显式升级"
 boundary = "锁用于复现，可信来源由发布渠道另行验证；不得以本机缓存或时间戳替代摘要"
+
+requires = ["file.exists"]

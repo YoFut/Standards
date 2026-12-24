@@ -12,3 +12,15 @@ positive = "fixtures/YF-DB-002/hit"
 negative = "fixtures/YF-DB-002/pass"
 remedy = "按 GORM 类型匹配，独立迁移及维护工具隔离"
 boundary = "按 GORM 类型匹配；独立迁移与维护工具隔离"
+
+requires = ["go.call.resolved", "go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

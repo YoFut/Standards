@@ -12,3 +12,15 @@ positive = "fixtures/YF-C-004/hit"
 negative = "fixtures/YF-C-004/pass"
 remedy = "GCC -Wformat=2 -Werror=format-security -Werror=return-type -Werror=return-local-addr"
 boundary = "以 GCC 对应警告为准并保留编译错误，不吞掉其他原生失败"
+
+requires = ["c.native.compile_diagnostics", "c.target.context"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"

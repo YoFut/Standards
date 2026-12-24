@@ -13,5 +13,17 @@ boundary = "命令行输出与服务分开；测试文件与启动入口 main �
 positive = "fixtures/YF-GO-009/hit"
 negative = "fixtures/YF-GO-009/pass"
 
+requires = ["go.call.resolved"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"
+
 [params]
 symbols = ["fmt.Print", "fmt.Printf", "fmt.Println"]

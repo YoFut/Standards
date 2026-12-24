@@ -12,3 +12,15 @@ positive = "fixtures/YF-GO-006/hit"
 negative = "fixtures/YF-GO-006/pass"
 remedy = "go vet、staticcheck。race 另行执行并记录覆盖范围"
 boundary = "race 检查另行执行并记录覆盖范围，不能由静态检查替代"
+
+requires = ["go.receiver.type"]
+
+[fallback]
+default = "candidate"
+basic = "candidate"
+
+[on_missing]
+basic = "candidate"
+auto = "partial"
+native = "partial"
+release = "block"
