@@ -134,25 +134,34 @@ func ResolveProgress(mode string, errOut io.Writer) string {
 
 // Renderer 实现 progress.Observer 并负责文本报告渲染。
 type Renderer struct {
-	out        io.Writer
-	errOut     io.Writer
-	opts       Options
-	progress   string
-	palOut     Palette
-	palErr     Palette
-	mu         sync.Mutex
-	active     string
-	activeKind string
-	spinnerIdx int
-	ticker     *time.Ticker
-	stopCh     chan struct{}
-	closed     bool
-	liveErrors int
-	liveWarns  int
-	widthOut   int
-	widthErr   int
-	capSeen    map[string]int
-	failSeen   map[string]int
+	out            io.Writer
+	errOut         io.Writer
+	opts           Options
+	progress       string
+	palOut         Palette
+	palErr         Palette
+	mu             sync.Mutex
+	active         string
+	activeDetail   string
+	activeDone     int
+	activeTotal    int
+	activeLocal    int
+	activeLocalMax int
+	activeUnit     string
+	started        time.Time
+	spinnerIdx     int
+	ticker         *time.Ticker
+	stopCh         chan struct{}
+	closed         bool
+	liveErrors     int
+	liveWarns      int
+	widthOut       int
+	widthErr       int
+	capSeen        map[string]int
+	failSeen       map[string]int
+	plainLastAt    time.Time
+	plainLastPct   int
+	plainLastLabel string
 }
 
 // New 创建渲染器并解析颜色/进度模式。
@@ -178,8 +187,9 @@ func New(out, errOut io.Writer, opts Options) *Renderer {
 		stopCh:   make(chan struct{}),
 		capSeen:  map[string]int{},
 		failSeen: map[string]int{},
+		started:  time.Now(),
 	}
-	if r.progress == "tty" && !opts.Quiet {
+	if (r.progress == "tty" || r.progress == "plain") && !opts.Quiet {
 		r.ticker = time.NewTicker(100 * time.Millisecond)
 		go func() {
 			for {
@@ -189,8 +199,13 @@ func New(out, errOut io.Writer, opts Options) *Renderer {
 				case <-r.ticker.C:
 					r.mu.Lock()
 					if r.active != "" {
-						r.spinnerIdx++
-						r.drawActiveLocked()
+						if r.progress == "tty" {
+							r.spinnerIdx++
+							r.drawActiveLocked()
+						} else if time.Since(r.plainLastAt) >= 10*time.Second {
+							r.plainLastAt = time.Now()
+							r.printPlainActiveLocked()
+						}
 					}
 					r.mu.Unlock()
 				}
@@ -208,10 +223,10 @@ func (r *Renderer) Close() {
 		return
 	}
 	r.closed = true
-	if r.active != "" {
+	if r.progress == "tty" && r.active != "" {
 		_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
-		r.active = ""
 	}
+	r.clearActiveLocked()
 	r.mu.Unlock()
 	close(r.stopCh)
 	if r.ticker != nil {
@@ -221,12 +236,63 @@ func (r *Renderer) Close() {
 
 var spinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+func (r *Renderer) clearActiveLocked() {
+	r.active = ""
+	r.activeDetail = ""
+	r.activeDone = 0
+	r.activeTotal = 0
+	r.activeLocal = 0
+	r.activeLocalMax = 0
+	r.activeUnit = ""
+}
+
 func (r *Renderer) drawActiveLocked() {
 	if r.progress != "tty" || r.active == "" {
 		return
 	}
 	frame := spinnerFrames[r.spinnerIdx%len(spinnerFrames)]
-	_, _ = fmt.Fprintf(r.errOut, "\r\x1b[2K%s %s", r.palErr.Cyan(frame), r.active)
+	elapsed := formatElapsed(time.Since(r.started))
+	parts := []string{r.palErr.Cyan(frame)}
+	if r.activeTotal > 0 {
+		parts = append(parts, fmt.Sprintf("%3d%%", progressPercent(r.activeDone, r.activeTotal)))
+	}
+	parts = append(parts, elapsed, r.active)
+	line := strings.Join(parts, " ")
+	if r.activeDetail != "" {
+		line += " · " + r.activeDetail
+	}
+	if r.activeLocalMax > 0 {
+		line += fmt.Sprintf(" · %d/%d %s", r.activeLocal, r.activeLocalMax, r.activeUnit)
+	}
+	_, _ = fmt.Fprintf(r.errOut, "\r\x1b[2K%s", line)
+}
+
+func progressPercent(done, total int) int {
+	if total <= 0 {
+		return 0
+	}
+	if done < 0 {
+		done = 0
+	}
+	if done >= total {
+		return 100
+	}
+	pct := done * 100 / total
+	if pct >= 100 {
+		pct = 99
+	}
+	return pct
+}
+
+func formatElapsed(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	total := int(d.Seconds())
+	if total >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", total/3600, (total%3600)/60, total%60)
+	}
+	return fmt.Sprintf("%02d:%02d", total/60, total%60)
 }
 
 func (r *Renderer) writeLineLocked(text string) {
@@ -271,6 +337,9 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 	case progress.KindPlan:
 		if r.progress == "tty" {
 			r.active = r.palErr.Bold(ev.Message)
+			r.activeDetail = ""
+			r.activeTotal = ev.Total
+			r.activeDone = ev.Done
 			r.drawActiveLocked()
 		} else {
 			fmt.Fprintln(r.errOut, r.palErr.Bold("▶ "+ev.Message))
@@ -279,18 +348,36 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 		text := fmt.Sprintf("%s (%s, %d files, %d rules)", ev.Target, ev.KindName, ev.Files, ev.Rules)
 		if r.progress == "tty" {
 			r.active = r.palErr.Cyan("target ") + text
+			r.activeDetail = ""
+			r.activeLocal, r.activeLocalMax, r.activeUnit = 0, 0, ""
+			r.activeDone, r.activeTotal = ev.Done, ev.Total
 			r.drawActiveLocked()
 		} else {
+			r.plainLastLabel = ""
+			r.active = text
+			r.activeDetail = ""
+			r.activeLocal, r.activeLocalMax, r.activeUnit = 0, 0, ""
+			r.activeDone, r.activeTotal = ev.Done, ev.Total
 			fmt.Fprintln(r.errOut, r.palErr.Cyan("▶ "+text))
 		}
 	case progress.KindEngineStart:
 		text := fmt.Sprintf("%s [%s] (%d rules)", ev.Target, ev.Engine, ev.Rules)
 		if r.progress == "tty" {
 			r.active = r.palErr.Cyan("engine ") + text
+			r.activeDetail = ""
+			r.activeLocal, r.activeLocalMax, r.activeUnit = 0, 0, ""
+			r.activeDone, r.activeTotal = ev.Done, ev.Total
 			r.drawActiveLocked()
 		} else {
+			r.plainLastLabel = ""
+			r.active = r.palErr.Cyan("engine ") + text
+			r.activeDetail = ""
+			r.activeLocal, r.activeLocalMax, r.activeUnit = 0, 0, ""
+			r.activeDone, r.activeTotal = ev.Done, ev.Total
 			fmt.Fprintln(r.errOut, "  "+r.palErr.Cyan("▶ "+text))
 		}
+	case progress.KindProgress:
+		r.onProgressLocked(ev)
 	case progress.KindEngineEnd:
 		ok := ev.Failures == 0
 		icon := "✔"
@@ -300,8 +387,8 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 		line := fmt.Sprintf("%s [%s] %s · %d diagnostics · %d failures", ev.Target, ev.Engine, formatDuration(ev.Duration), ev.Diagnostics, ev.Failures)
 		if r.progress == "tty" {
 			_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
-			r.active = ""
 		}
+		r.clearActiveLocked()
 		if ok {
 			r.writeCompletedLocked("  " + r.palErr.Green(icon+" "+line))
 		} else {
@@ -316,8 +403,9 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 		line := fmt.Sprintf("%s (%s) · %s · forbid=%d error=%d warn=%d failures=%d", ev.Target, ev.KindName, formatDuration(ev.Duration), ev.Forbids, ev.Errors, ev.Warns, ev.Failures)
 		if r.progress == "tty" {
 			_, _ = fmt.Fprint(r.errOut, "\r\x1b[2K")
-			r.active = ""
 		}
+		r.clearActiveLocked()
+		r.plainLastLabel = ""
 		if ok {
 			r.writeCompletedLocked(r.palErr.Green(icon + " " + line))
 		} else {
@@ -357,6 +445,96 @@ func (r *Renderer) OnEvent(ev progress.Event) {
 			r.writeLineLocked(r.palErr.Dim(ev.Message))
 		}
 	}
+}
+
+// onProgressLocked 更新当前动态行或输出低频 plain 进度。
+func (r *Renderer) onProgressLocked(ev progress.Event) {
+	if ev.Total > 0 {
+		r.activeDone, r.activeTotal = ev.Done, ev.Total
+	}
+	if ev.LocalTotal > 0 {
+		r.activeLocal, r.activeLocalMax, r.activeUnit = ev.LocalDone, ev.LocalTotal, ev.Unit
+	}
+	if ev.Phase == "prepare" {
+		r.active = r.palErr.Cyan("准备检查")
+		r.activeDetail = ev.Message
+	} else if ev.Message != "" {
+		r.activeDetail = ev.Message
+	}
+	if r.progress == "tty" {
+		r.drawActiveLocked()
+		return
+	}
+	r.writePlainProgressLocked(ev)
+}
+
+// printPlainActiveLocked 输出 plain/CI 的周期心跳，保持长时间等待时的耗时可见。
+func (r *Renderer) printPlainActiveLocked() {
+	if r.active == "" {
+		return
+	}
+	elapsed := formatElapsed(time.Since(r.started))
+	var b strings.Builder
+	b.WriteString("  … ")
+	if r.activeTotal > 0 {
+		b.WriteString(fmt.Sprintf("%3d%% ", progressPercent(r.activeDone, r.activeTotal)))
+	}
+	b.WriteString(elapsed)
+	b.WriteString(" ")
+	b.WriteString(r.active)
+	if r.activeDetail != "" {
+		b.WriteString(" · " + r.activeDetail)
+	}
+	if r.activeLocalMax > 0 {
+		b.WriteString(fmt.Sprintf(" · %d/%d %s", r.activeLocal, r.activeLocalMax, r.activeUnit))
+	}
+	fmt.Fprintln(r.errOut, r.palErr.Dim(b.String()))
+}
+
+// writePlainProgressLocked 在 plain/CI 模式输出低频进度，避免逐文件刷屏。
+func (r *Renderer) writePlainProgressLocked(ev progress.Event) {
+	now := time.Now()
+	pct := progressPercent(ev.Done, ev.Total)
+	key := ev.Phase + "|" + ev.Target + "|" + ev.Engine
+	if ev.Phase == "prepare" {
+		key += "|" + ev.Message
+	}
+	first := key != r.plainLastLabel
+	if !first {
+		if ev.Total <= 0 || ev.Done < ev.Total {
+			if now.Sub(r.plainLastAt) < 10*time.Second && pct < r.plainLastPct+10 {
+				return
+			}
+		}
+	}
+	r.plainLastLabel = key
+	r.plainLastAt = now
+	r.plainLastPct = pct
+	elapsed := formatElapsed(time.Since(r.started))
+	var b strings.Builder
+	b.WriteString("  … ")
+	if ev.Total > 0 {
+		b.WriteString(fmt.Sprintf("%3d%% ", pct))
+	}
+	b.WriteString(elapsed)
+	if ev.Phase == "prepare" {
+		b.WriteString(" " + ev.Message)
+	} else {
+		ctx := ev.Target
+		if ev.Engine != "" {
+			ctx += " [" + ev.Engine + "]"
+		}
+		if ctx != "" {
+			b.WriteString(" " + ctx)
+		}
+		if ev.Message != "" {
+			b.WriteString(" · " + ev.Message)
+		}
+		if ev.LocalTotal > 0 {
+			b.WriteString(fmt.Sprintf(" · %d/%d %s", ev.LocalDone, ev.LocalTotal, ev.Unit))
+		}
+	}
+	fmt.Fprintln(r.errOut, r.palErr.Dim(b.String()))
 }
 
 func (r *Renderer) writeCompletedLocked(line string) {
